@@ -4,7 +4,7 @@ const apiKey='AIzaSyDAeXb7_I6_r1kT9KV4YiJQT693vkNcWfY', base='https://firestore.
 
 const $=s=>document.getElementById(s), txt=v=>String(v).replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));
 const won=n=>Math.round(n).toLocaleString('ko-KR')+'원', dateK=(ms=Date.now())=>new Date(ms+32400000).toISOString().slice(0,10);
-const labels=['한눈에','거래 내역','대납 정산','월간 분석'];
+const labels=['한눈에','거래 내역','카드·정산','월간 분석'];
 const types=['지출','수입','이체','카드대금','대납','정산 입금','환불','저축','가족 자금','대납 환불'];
 const methods=['신한카드','신한은행','토스뱅크','현대카드','카카오페이','네이버페이','현금','기타'];
 const cats={'수입':['유튜브','협찬','배당','이자','기타 수입'],'지출':['식비','쇼핑','생활','교통','주거','교육','보험','테니스','제작비','구독','기타'],'대납':['클럽 A','클럽 B','가족','기타 대납']};
@@ -16,64 +16,288 @@ let vault=null,salt=null;
 let month=dateK().slice(0,7), tab=0, filter='전체', records=[], mode='', auth=null, active=null, pending=null, busy=false, syncTime='', generation=0;
 const storage='bul-money.v1',report=s=>$('status').textContent=s;
 const total=(list,kind)=>list.filter(r=>r.kind===kind).reduce((s,r)=>s+r.amount,0);
+const outKind=k=>k==='지출'||k==='대납';
 const expense=a=>total(a,'지출')-total(a,'환불');
+// Apply owner rules to the view without changing stored fields, versions or identity.
+function ledgerView(r){
+ const text=r.merchant.replace(/[\s·\-()]/g,'');
+ const court=/코트예약|코트대납|코트비환불/.test(text);
+ if(court&&['수입','환불','지출'].includes(r.kind))
+  return {...r,kind:r.kind==='지출'?'대납':'대납 환불',cat:'기타 대납'};
+ if(r.kind!=='수입')return r;
+ if(/카카오(?:뱅크|은행)?모임(?:통장|계좌)/.test(text))return {...r,kind:'정산 입금',cat:'기타 대납'};
+ if(/클럽정산|코트비정산/.test(text))return {...r,kind:'정산 입금',cat:'기타 대납'};
+ if(mode==='cloud'&&auth?.device&&session?.settlement?.(r.merchant))return {...r,kind:'정산 입금',cat:'클럽 B'};
+ return r
+}
 const owing=a=>total(a,'대납')-total(a,'정산 입금')-total(a,'대납 환불');
 function valid(r){return /^[a-f0-9]{32}$/.test(r.id)&&types.includes(r.kind)&&Number.isSafeInteger(r.amount)&&r.amount>=1&&r.amount<=999999999999&&methods.includes(r.source)&&typeof r.merchant==='string'&&r.merchant.length<=48&&r.merchant.trim().length&&/^\d{4}-\d{2}-\d{2}$/.test(r.date)&&!isNaN(Date.parse(r.date))&&new Date(r.date).toISOString().startsWith(r.date)&&(cats[r.kind]||[r.kind]).includes(r.cat)&&Number.isSafeInteger(r.created)}
 function move(n){const d=new Date(month+'-01T00:00:00Z');d.setUTCMonth(d.getUTCMonth()+n);return d.toISOString().slice(0,7)}
-function nav(t){tab=t;filter='전체';render();window.scrollTo(0,0)}
+function nav(t){tab=t;cardFilter='';filter='전체';render();window.scrollTo(0,0)}
 function slot(i,label,amount){return '<div class="slot"><div class="label">'+icon(i)+txt(label)+'</div><b>'+won(amount)+'</b></div>'}
 function empty(msg,desc){return '<div class="empty">'+icon(1,36)+'<b>'+msg+'</b><small>'+desc+'</small></div>'}
+let overview=null,matchedCards=new Map(),cardFilter='';
+function displayCat(r){
+ if(r.kind==='대납'||r.kind==='대납 환불')return '대납';
+ if(r.cat!=='기타')return r.cat;
+ if(/OPEN\s*AI|CHATGPT/i.test(r.merchant))return '제작비';
+ if(/MICROSOFT|ONEDRIVE/i.test(r.merchant))return '구독';
+ if(/코리아세븐|세븐일레븐/.test(r.merchant))return '편의점';
+ return '기타'
+}
+function cardOf(r){
+ const hit=matchedCards.get(r.id);
+ if(hit&&hit.date===r.date&&hit.amount===r.amount&&hit.merchant===r.merchant&&outKind(r.kind)){
+  if(!r.source.endsWith('카드')||hit.card===r.source||(r.source==='현대카드'&&hit.card.startsWith('현대')))return hit.card
+ }
+ return r.source.endsWith('카드')?r.source:''
+}
+async function readOverview(rows){
+ if(mode!=='cloud'||!session?.overview||!auth?.device)return;
+ try{
+  const current=generation;
+  const data=JSON.parse(session.overview()||'null');
+  if(!data)return;
+  const good=n=>Number.isSafeInteger(n)&&n>=0&&n<=9999999999999;
+  const label=v=>typeof v==='string'&&/^[가-힣a-zA-Z0-9 ·_-]{1,24}$/.test(v);
+  if(data.schema!==1||!/^\d{4}-\d\d$/.test(data.month)||!/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(data.checked)||
+   !data.accounts?.length||!data.accounts.every(a=>label(a.label)&&good(a.amount))||
+   !Array.isArray(data.payments)||(!data.payments.length&&!data.web)||!data.payments.every(a=>label(a.card)&&/^[a-f0-9]{64}$/.test(a.key)&&good(a.amount))||
+   !Object.values(data.totals).every(good)||data.payments.reduce((n,a)=>n+a.amount,0)!==data.totals[data.month])return;
+  const byKey=new Map(),result=new Map();
+  for(const p of data.payments){
+   const v=byKey.get(p.key)||{card:p.card,left:0};
+   if(v.card!==p.card)v.card='';
+   v.left++;byKey.set(p.key,v)
+  }
+  const candidates=rows.filter(r=>outKind(r.kind)&&r.date.startsWith(data.month));
+  const keys=await Promise.all(candidates.map(async r=>{
+   const name=r.merchant.replace(/[^가-힣A-Za-z0-9]/g,'').toLowerCase();
+   const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',encode.encode(r.date+'|'+r.amount+'|'+name)));
+   return Array.from(bytes,n=>n.toString(16).padStart(2,'0')).join('')
+  }));
+  candidates.forEach((r,i)=>{
+   const pay=byKey.get(keys[i]);
+   if(pay?.card&&pay.left>0){pay.left--;result.set(r.id,{card:pay.card,amount:r.amount,date:r.date,merchant:r.merchant})}
+  });
+  if(mode==='cloud'&&auth?.device&&current===generation){overview=data;matchedCards=result;}
+ }catch{ /* Missing private reference must never prevent opening the ledger. */ }
+}
 function items(a){return a.map(r=>{
- const pos=['수입','환불','정산 입금','대납 환불'].includes(r.kind),neg=['지출','대납'].includes(r.kind);
- return '<button class="item" data-edit="'+r.id+'"><span class="ico">'+icon(pos?4:neg?5:2)+'</span><span class="desc"><strong>'+txt(r.merchant)+'</strong><small>'+r.date.slice(5).replace('-','.')+' · '+txt(r.source)+' · '+txt(r.cat)+(r.cat!==r.kind?' · '+txt(r.kind):'')+'</small></span><b class="'+(pos?'pos':neg?'':'other')+'">'+(pos?'+':neg?'−':'')+won(r.amount)+'</b></button>'
+ const pos=['수입','환불','정산 입금','대납 환불'].includes(r.kind),neg=outKind(r.kind);
+ const pay=cardOf(r)||(r.source==='기타'?'':r.source);
+ const cat=displayCat(r);
+ const tags=[...new Set([pay,cat==='기타'||cat==='기타 수입'?'':cat,r.kind].filter(Boolean))];
+ return '<button class="item" data-edit="'+r.id+'"><span class="ico">'+icon(pos?4:neg?5:2)+'</span><span class="desc"><strong>'+txt(r.merchant)+'</strong><small>'+txt([r.date.slice(5).replace('-','.'),...tags].join(' · '))+'</small></span><b class="'+(pos?'pos':neg?'':'other')+'">'+(pos?'+':neg?'−':'')+won(r.amount)+'</b></button>'
 }).join('')||empty('표시할 거래가 없어요',mode?'거래를 기록하거나 다른 달을 선택해 보세요.':'계정을 연결하거나 이 기기에서 시작하세요.')}
-function chart(){
- const months=Array.from({length:6},(_,i)=>move(i-5)), v=months.map(m=>expense(records.filter(r=>r.date.startsWith(m)))),top=Math.max(...v,1);
- return '<section class="box"><div class="row"><h2>월별 생활비</h2><small>최근 6개월</small></div><div class="chart">'+months.map((m,i)=>'<div class="col" title="'+won(v[i])+'"><div style="height:'+Math.max(4,105*v[i]/top)+'px"></div>'+Number(m.slice(5))+'월</div>').join('')+'</div><div class="row"><small>지난달 대비</small><b>'+(v[5]>v[4]?'+':'')+won(v[5]-v[4])+'</b></div></section>'
+function monthValue(m,book){
+ const rows=book.filter(r=>r.date.startsWith(m)&&['지출','대납','환불','대납 환불'].includes(r.kind));
+ return rows.length?expense(rows):null
+}
+function chart(book){
+ const months=Array.from({length:6},(_,i)=>move(i-5)),v=months.map(m=>monthValue(m,book)),top=Math.max(...v,1);
+ return '<section class="box"><div class="row"><h2>월별 지출</h2><small>최근 6개월</small></div><div class="chart">'+months.map((m,i)=>'<div class="col" title="'+(v[i]===null?'기록 없음':won(v[i]))+'"><div style="height:'+Math.max(4,105*v[i]/top)+'px"></div>'+Number(m.slice(5))+'월</div>').join('')+'</div><div class="row"><small>전월 지출</small><b>'+(v[4]===null?'기록 없음':won(v[4]))+'</b></div></section>'
+}
+function banks(){
+ const list=overview?.accounts||[];
+ return '<section class="box bank"><div class="row"><h2>통장 총잔액</h2><small>'+(list.length?list.length+'개 계좌':'')+'</small></div>'+
+ (list.length?'<b class="bankTotal">'+won(list.reduce((s,r)=>s+r.amount,0))+'</b>'+list.map(r=>slot(6,r.label,r.amount)).join('')+'<small>비주얼 가계부 · '+txt(overview.checked)+' 확인<br>'+(overview.web?'웹에서 마지막으로 확인한 잔액이에요.':'웹 연결 시 앱에서 자동으로 확인해요.')+'</small>':
+ '<p class="muted">잔액 미확인 · 계좌 잔액은 거래 합계로 추정하지 않아요.</p>')+'</section>'
+}
+function cards(a,detail=false){
+ const snapshot=month===overview?.month;
+ const sums=new Map();
+ const add=(label,value)=>sums.set(label,(sums.get(label)||0)+value);
+ const webTotal=snapshot&&overview.web===true;
+ if(webTotal){for(const p of overview.payments)add(p.card,p.amount)}
+ else for(const r of a)if(cardOf(r)&&['대납','지출','환불','대납 환불'].includes(r.kind))add(cardOf(r),outKind(r.kind)?r.amount:-r.amount);
+ const groups=[...sums].sort((a,b)=>b[1]-a[1]),sum=groups.reduce((n,g)=>n+g[1],0);
+ const rows=a.filter(r=>!!cardOf(r)&&['대납','지출','환불','대납 환불'].includes(r.kind));
+ const gap=snapshot?overview.payments.length-rows.filter(r=>matchedCards.has(r.id)).length:0;
+ if(!sums.has(cardFilter))cardFilter='';
+ const heading='<div class="row"><h2>카드별 이용액</h2>'+(groups.length?'<b>'+won(sum)+'</b>':'')+'</div>';
+ const body=groups.map(([k,n],i)=>'<button class="cardLine" data-card="'+txt(k)+'"><span class="paymentMark p'+(i%3)+'">'+icon(1,20)+'</span><span>'+txt(k)+'</span><b>'+won(n)+'</b><span aria-hidden="true">›</span></button>').join('');
+ const unknown=a.filter(r=>outKind(r.kind)&&!cardOf(r)&&['기타','네이버페이','카카오페이'].includes(r.source)).length;
+ const info=(webTotal?'비주얼 웹 카드 이용액 · 대납 포함':'장부에서 카드가 확인된 거래 · 대납 포함')+(snapshot?'<br>비주얼 카드명 확인 '+txt(overview.checked):'')+
+ (unknown?'<br>결제 수단 확인 필요 '+unknown+'건':'');
+ return '<section class="box cards">'+heading+(body||'<p class="muted">카드가 확인된 거래가 없어요.</p>')+'<small>'+info+'</small>'+
+ (gap>0?'<p class="cardGap">비주얼 내역 중 장부와 미연결 '+gap+'건 · '+(webTotal?'카드 합계에만 반영했어요.':'카드 합계에서 제외했어요.')+'</p>':'')+
+ (detail&&groups.length?'<div class="row detailHead"><h3>'+txt(cardFilter||'카드 전체')+' · 장부 내역</h3>'+(cardFilter?'<button class="link" data-card="">전체 보기</button>':'')+'</div>'+items(rows.filter(r=>!cardFilter||cardOf(r)===cardFilter)):'')+'</section>'
 }
 function render(){
  $('nav').innerHTML=labels.map((s,i)=>'<button data-page="'+i+'" class="'+(i===tab?'on':'')+'">'+icon(i)+s+'</button>').join('');
  $('connect').className=mode==='cloud'?'live':'';
  $('connect').querySelector('span').textContent=mode==='cloud'?'내 계정':mode?'기기 모드':'계정 연결';
  $('month').textContent=month.slice(0,4)+'년 '+Number(month.slice(5))+'월';
- const a=records.filter(r=>r.date.startsWith(month)).sort((x,y)=>y.date.localeCompare(x.date)||y.created-x.created);
- const income=total(a,'수입'),spend=expense(a),all=records.filter(r=>r.date.slice(0,7)<=month);
- const hero='<section class="hero"><div class="row"><span>수입에서 생활비를 뺀 금액</span><span class="tag">월간 요약</span></div><strong>'+won(income-spend)+'</strong><div class="metrics"><div><span>실제 수입</span><b class="lime">'+won(income)+'</b></div><div><span>개인 지출</span><b>'+won(spend)+'</b></div></div></section>';
- const club='<section class="box"><div class="row"><h2>따로 보는 돈</h2><button class="link" data-page="2">정산 보기 ›</button></div>'+slot(2,'누적 대납 차액',owing(all))+slot(6,'이번 달 저축',total(a,'저축'))+slot(1,'이번 달 카드대금',total(a,'카드대금'))+'</section>';
+ const book=records.map(ledgerView);
+ const a=book.filter(r=>r.date.startsWith(month)).sort((x,y)=>y.date.localeCompare(x.date)||y.created-x.created);
+ const income=total(a,'수입'),spend=monthValue(month,book)??0,all=book.filter(r=>r.date.slice(0,7)<=month);
+ const previous=monthValue(move(-1),book),delta=spend-previous;
+ const compare=previous===null||monthValue(month,book)===null?'비교 자료 없음':delta===0?'변동 없음':(delta>0?'+':'−')+won(Math.abs(delta));
+ const hero='<section class="hero"><div class="row"><span>월간 지출</span><span class="tag">대납 제외</span></div><strong>'+won(spend)+'</strong><div class="metrics"><div><span>수입</span><b class="lime">'+won(income)+'</b></div><div><span>전월 대비</span><b>'+compare+'</b></div></div>'+
+ (previous===null?'':'<small>전월 '+won(previous)+' · 대납 제외'+'</small>')+'</section>';
  if(!mode)report('아직 연결된 장부가 없습니다. 계정 연결에서 기록 방법을 선택하세요.');
- else if(mode==='local') report('이 기기에만 저장 중 · 다른 기기에서는 보이지 않아요.');
- else if(syncTime) report('최근 동기화 '+syncTime+' · 불양TV 개인 장부');
+ else if(mode==='local')report('이 기기에만 저장 중 · 다른 기기에서는 보이지 않아요.');
+ else if(syncTime)report('최근 동기화 '+syncTime+' · 불양TV 개인 장부');
  const box=$('content');
- if(tab===0)box.innerHTML='<div class="grid">'+hero+club+'<section class="box"><div class="row"><h2>최근 거래</h2><button class="link" data-page="1">모두 보기 ›</button></div>'+items(a.slice(0,5))+'</section>'+chart()+'</div>';
+ if(tab===0)box.innerHTML='<div class="grid">'+hero+banks()+cards(a)+'<section class="box"><div class="row"><h2>최근 거래</h2><button class="link" data-page="1">모두 보기 ›</button></div>'+items(a.slice(0,5))+'</section></div>';
  if(tab===1){
- box.innerHTML='<section class="box tall"><div class="row"><h2>거래 내역</h2><small>'+a.length+'건</small></div><input class="search" id="search" type="search" placeholder="내용, 결제 수단, 분류 검색"><div class="segment">'+['전체',...types].map(s=>'<button data-filter="'+s+'" class="'+(s===filter?'on':'')+'">'+s+'</button>').join('')+'</div><div id="entries"></div></section>';
- const show=()=>{$('entries').innerHTML=items(a.filter(r=>(filter==='전체'||filter===r.kind)&&[r.merchant,r.source,r.cat].some(f=>f.includes($('search').value.trim()))))};
+ box.innerHTML='<section class="box tall"><div class="row"><h2>거래 내역</h2><small>'+a.length+'건</small></div><input class="search" id="search" type="search" placeholder="내용, 카드, 분류 검색"><div class="segment">'+['전체',...types].map(s=>'<button data-filter="'+s+'" class="'+(s===filter?'on':'')+'">'+s+'</button>').join('')+'</div><div id="entries"></div></section>';
+ const show=()=>{$('entries').innerHTML=items(a.filter(r=>(filter==='전체'||filter===r.kind)&&[r.merchant,r.source,r.cat,cardOf(r),displayCat(r)].some(f=>f.toLowerCase().includes($('search').value.trim().toLowerCase()))))};
  $('search').oninput=show;show()
  }
- if(tab===2)box.innerHTML='<div class="grid"><section class="box"><h2>대납과 정산</h2><p class="muted">기록을 시작한 뒤 선택한 달까지의 대납에서 환불과 정산 입금을 뺀 차액입니다. 시차나 누락이 있으면 실제 받을 금액과 다를 수 있어요.</p>'+cats['대납'].map(s=>slot(2,s,owing(all.filter(r=>r.cat===s)))).join('')+'</section><section class="box"><h2>이달의 정산 거래</h2>'+items(a.filter(r=>cats[r.kind]===cats['대납']))+'</section></div>';
+ if(tab===2){
+ const net=owing(all);
+ box.innerHTML='<div class="grid">'+cards(a,true)+'<section class="box"><h2>대납 정산</h2>'+slot(2,net<0?'초과 입금 기록':'돌려받을 금액',Math.abs(net))+'<p class="muted">선택한 달까지 기록한 대납에서 환불과 정산 입금을 뺀 금액이에요. 대납은 지출에서, 정산과 대납 환불은 수입에서 제외해요.</p>'+slot(2,'이번 달 대납',total(a,'대납'))+slot(4,'정산 입금',total(a,'정산 입금'))+slot(4,'대납 환불',total(a,'대납 환불'))+slot(1,'카드대금 납부',total(a,'카드대금'))+items(a.filter(r=>cats[r.kind]===cats['대납']))+'</section></div>'
+ }
  if(tab===3){
- const groups=cats['지출'].map(c=>[c,expense(a.filter(r=>r.cat===c))]).filter(x=>x[1]).sort((x,y)=>y[1]-x[1]);
- box.innerHTML='<div class="grid"><section class="box"><h2>분류별 개인 지출</h2>'+(groups.map(([c,n])=>'<div class="catrow"><div class="row"><span>'+c+'</span><b>'+won(n)+'</b></div><div class="stripe"><div style="width:'+Math.min(100,Math.max(0,n*100/Math.max(1,spend)))+'%"></div></div></div>').join('')||empty('개인 지출 기록이 없어요','이체, 카드대금, 대납은 제외합니다.'))+'</section>'+chart()+'<section class="box"><h2>수입 구성</h2>'+cats['수입'].map(c=>slot(4,c,total(a.filter(r=>r.cat===c),'수입'))).join('')+'</section></div>'
+ const groups=[...new Set(a.map(displayCat))].map(c=>[c,expense(a.filter(r=>displayCat(r)===c))]).filter(x=>x[1]).sort((x,y)=>y[1]-x[1]);
+ box.innerHTML='<div class="grid"><section class="box"><h2>분류별 지출</h2>'+(groups.map(([c,n])=>'<div class="catrow"><div class="row"><span>'+txt(c)+'</span><b>'+won(n)+'</b></div><div class="stripe"><div style="width:'+Math.min(100,Math.max(0,n*100/Math.max(1,spend)))+'%"></div></div></div>').join('')||empty('분류별 거래가 없어요','이체, 저축, 카드대금은 제외합니다.'))+'</section>'+chart(book)+'<section class="box"><h2>수입 구성</h2>'+cats['수입'].map(c=>slot(4,c,total(a.filter(r=>r.cat===c),'수입'))).join('')+'</section></div>'
  }
 }
 
 async function request(url,method='GET',body,bearer){
  const res=await fetch(url,{method,headers:{'Content-Type':'application/json',...(bearer?{Authorization:'Bearer '+bearer}:{})},cache:'no-store',body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(20000)});
- if(!res.ok){const e=Error('HTTP '+res.status);e.status=res.status;throw e}
+ if(!res.ok){
+  const e=Error('HTTP '+res.status);e.status=res.status;
+  if(url.endsWith('/documents:commit')){
+   const code=await res.json().then(x=>x.error?.status).catch(()=>null);
+   if(['FAILED_PRECONDITION','ALREADY_EXISTS','ABORTED','NOT_FOUND'].includes(code))e.status=412
+  }
+  throw e
+ }
  return res.json()
 }
-function error(e){return e.status===403?'장부 접근이 거부됐어요. 소유자 설정과 Firestore 규칙을 확인해 주세요.':e.status===400?'이메일과 앱 비밀번호 또는 Firebase 설정을 확인해 주세요.':e.status===401?'로그인이 만료됐어요. 장부를 닫고 다시 로그인하세요.':e.status===404?'아직 데이터베이스가 준비되지 않았어요.':e.status===409||e.status===412?'다른 기기에서 거래가 바뀌었어요. 다시 동기화해 주세요.':'처리하지 못했어요. 네트워크와 장부 설정을 확인하세요.'}
+function error(e){return e.incomplete?'동기화 응답에 빠지거나 중복된 정보가 있어요. 전체 내역을 다시 동기화해 주세요.':e.status===403?'장부 접근이 거부됐어요. 소유자 설정과 Firestore 규칙을 확인해 주세요.':e.status===400?'이메일과 앱 비밀번호 또는 Firebase 설정을 확인해 주세요.':e.status===401?'로그인이 만료됐어요. 장부를 닫고 다시 로그인하세요.':e.status===404?'아직 데이터베이스가 준비되지 않았어요.':e.status===409||e.status===412?'다른 기기에서 거래가 바뀌었어요. 다시 동기화해 주세요.':'처리하지 못했어요. 네트워크와 장부 설정을 확인하세요.'}
+const entryKeys=['amount','created','kind','source','cat','merchant','date'];
+function incomplete(){throw Object.assign(Error('Incomplete snapshot'),{incomplete:true})}
 function unpack(doc){
+ if(!doc||typeof doc.name!=='string'||typeof doc.updateTime!=='string'||!Number.isFinite(Date.parse(doc.updateTime))||
+    !doc.fields||Object.keys(doc.fields).length!==entryKeys.length)incomplete();
+
  const r={}; for(const [k,f] of Object.entries(doc.fields||{}))if(['amount','created','kind','source','cat','merchant','date'].includes(k))r[k]=f.integerValue!==undefined?Number(f.integerValue):f.stringValue;
  r.id=doc.name.split('/').pop();r.version=doc.updateTime;
- if(!valid(r))throw Error('invalid row');return r
+ if(!valid(r)||r.created<=0)incomplete();return r
+}
+const session=window.BookSession;
+// Browser only. Use an origin-scoped IndexedDB record with a non-exportable key.
+// No email, password, transaction, ID token or refresh token in Web Storage.
+// A different page running on the same origin is still a trusted principal.
+const browserVault=(()=>{try{return !session&&window.isSecureContext&&location.protocol!=='file:'&&
+ !!window.crypto?.subtle&&!!window.indexedDB}catch{return false}})();
+const peer=browserVault&&typeof BroadcastChannel==='function'?new BroadcastChannel('bul-money-auth-v1'):null;
+function browserRecord(value,expected){
+ return new Promise((resolve,reject)=>{
+  const open=indexedDB.open('bul-money-auth-v1',1);
+  open.onupgradeneeded=()=>open.result.createObjectStore('auth');
+  open.onerror=open.onblocked=()=>reject(Error('storage'));
+  open.onsuccess=()=>{
+   const db=open.result;
+   try{
+    const tx=db.transaction('auth',value===undefined?'readonly':'readwrite'),store=tx.objectStore('auth');
+    const read=store.get('current');let result;
+    read.onsuccess=()=>{
+     result=read.result;
+     if(value===undefined)return;
+     if(expected!==undefined&&result?.version!==expected){result=false;return}
+     if(value===null)store.delete('current');else store.put(value,'current');
+     result=true
+    };
+    tx.oncomplete=()=>{db.close();resolve(result)};
+    tx.onabort=()=>{db.close();reject(Error('storage'))}
+   }catch(e){db.close();reject(e)}
+  }
+ })
+}
+async function rememberBrowser(a,prior){
+ const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+ const iv=randomBytes(12),version=uid();
+ const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,encode.encode(JSON.stringify([a.uid,a.refresh])));
+ const saved=await browserRecord({key,iv,cipher,version},prior);
+ if(saved)a.saved=version;
+ return saved
+}
+async function forgetBrowser(version){
+ if(!browserVault)return true;
+ try{
+  const removed=await browserRecord(null,version);
+  if(removed)peer?.postMessage('logout');
+  return removed
+ }catch{return false}
+}
+if(peer)peer.onmessage=e=>{
+ if(e.data!=='logout'||!auth?.saved)return;
+ for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();
+ closeBook();report('다른 탭에서 로그아웃했어요.')
+};
+async function restoreBrowser(){
+ if(!browserVault||busy||mode||document.querySelector('dialog[open]'))return;
+ const g=generation;let prior;
+ try{prior=await browserRecord()}catch{return}
+ if(!prior||g!==generation||busy||mode||document.querySelector('dialog[open]'))return;
+ restoring=true;busy=true;retryOnResume=false;
+ $('shell').inert=true;$('content').hidden=true;
+ report('저장된 로그인으로 장부를 여는 중…');
+ try{
+  let user,refresh;
+  try{
+   const bytes=await crypto.subtle.decrypt({name:'AES-GCM',iv:prior.iv},prior.key,prior.cipher);
+   [user,refresh]=JSON.parse(new TextDecoder().decode(bytes));
+   if(!/^[a-zA-Z0-9_-]{1,128}$/.test(user)||!refresh)throw Error()
+  }catch{throw Object.assign(Error(),{status:401})}
+  if(g!==generation)return;
+  auth={uid:user,refresh,expire:0,saved:prior.version,uri:base+encodeURIComponent(user)+'/entries'};
+  mode='cloud';await reload();
+  if(g===generation)$('resumePanel').hidden=true
+ }catch(e){
+  if(g!==generation)return;
+  if(e.status===401||e.status===403)await forgetBrowser(auth?.saved||prior.version);
+  closeBook();
+  retryOnResume=e.status!==401&&e.status!==403;
+  $('resumePanel').hidden=false;$('retryAccount').hidden=!retryOnResume;
+  $('resumeNote').textContent=retryOnResume?'연결을 확인하지 못했어요. 인터넷 연결 후 다시 시도하세요.':'로그인이 만료되었거나 접근 권한이 없어요. 다시 로그인하세요.'
+ }finally{busy=false;restoring=false;$('shell').inert=false;$('content').hidden=false}
+}
+
+let renewIndex=0,restoring=false,retryOnResume=false,queuedShare='';
+async function deviceToken(){
+ const n=++renewIndex,until=Date.now()+35000;
+ session.renew(n);
+ do{
+  await new Promise(resolve=>setTimeout(resolve,120));
+  const result=session.take(n);
+  if(!result)continue;
+  const t=JSON.parse(result);
+  if(!t.uid||!t.id)throw Object.assign(Error(),{status:t.status||503});
+  return t
+ }while(Date.now()<until);
+ throw Object.assign(Error(),{status:503})
 }
 async function token(){
  const a=auth;
  if(Date.now()>=a.expire){
- const res=await fetch('https://securetoken.googleapis.com/v1/token?key='+apiKey,{method:'POST',body:new URLSearchParams({grant_type:'refresh_token',refresh_token:a.refresh}),signal:AbortSignal.timeout(15000)});if(!res.ok)throw Object.assign(Error(),{status:401});const t=await res.json();
+ if(a.device){
+  const t=await deviceToken();
+  if(a!==auth||t.uid!==a.uid)throw Object.assign(Error(),{status:401});
+  a.id=t.id;a.expire=Date.now()+3300000;
+  return a.id
+ }
+ const res=await fetch('https://securetoken.googleapis.com/v1/token?key='+apiKey,{method:'POST',body:new URLSearchParams({grant_type:'refresh_token',refresh_token:a.refresh}),signal:AbortSignal.timeout(15000)});
+ if(!res.ok)throw Object.assign(Error(),{status:res.status===400?401:res.status});
+ const t=await res.json();
+ if(!t.id_token||!t.refresh_token)incomplete();
+ if(a.saved&&t.user_id!==a.uid)throw Object.assign(Error(),{status:401});
  if(a!==auth)throw Error('closed');
- Object.assign(a,{id:t.id_token,refresh:t.refresh_token,expire:Date.now()+3300000})
+ const changed=a.refresh!==t.refresh_token;
+ Object.assign(a,{id:t.id_token,refresh:t.refresh_token,expire:Date.now()+3300000});
+ if(a.saved){
+  if(changed&&!await rememberBrowser(a,a.saved)){
+   const active=await browserRecord();
+   if(!active)throw Object.assign(Error(),{status:401});
+   // Another tab may have refreshed first. Do not overwrite its newer session.
+  }
+  if(a!==auth||!await browserRecord())throw Error('closed')
+ }
  }
  return a.id
 }
@@ -101,12 +325,26 @@ async function reload(){
  const g=generation;
  if(mode==='local'){const data=await localData();if(g!==generation)return;records=data}
  if(mode==='cloud'){
-  const uri=auth.uri,rows=[];let cursor='';
+  const uri=auth.uri,rows=[],pages=new Set(),names=new Set();let cursor='';
+  const prefix=decodeURIComponent(new URL(uri).pathname.slice('/v1/'.length))+'/';
   const tok=await token();
   do{
-   let page=await request(uri+'?pageSize=500'+(cursor?'&pageToken='+encodeURIComponent(cursor):''),'GET',null,tok);
-   rows.push(...(page.documents||[]).map(unpack));cursor=page.nextPageToken;
+   const page=await request(uri+'?pageSize=500'+(cursor?'&pageToken='+encodeURIComponent(cursor):''),'GET',null,tok);
+   if(!page||typeof page!=='object'||Array.isArray(page)||page.error||
+      ('documents' in page&&!Array.isArray(page.documents))||
+      ('nextPageToken' in page&&typeof page.nextPageToken!=='string')||
+      (!('documents' in page)&&Object.keys(page).length))incomplete();
+   for(const doc of page.documents||[]){
+    const row=unpack(doc);
+    if(doc.name!==prefix+row.id||names.has(row.id))incomplete();
+    names.add(row.id);rows.push(row)
+   }
+   cursor=page.nextPageToken;
+   if(cursor&&pages.has(cursor))incomplete();
+   if(cursor)pages.add(cursor)
   }while(cursor&&g===generation);
+  if(g!==generation)return;
+  await readOverview(rows);
   if(g!==generation)return;
   records=rows;syncTime=new Date().toLocaleTimeString('ko-KR')
  }
@@ -116,17 +354,105 @@ async function sync(){
  if(busy||!mode)return;
  busy=true;try{await reload();$('notice').textContent=''}catch(e){syncTime='';report(error(e));$('notice').textContent=error(e)}finally{busy=false}
 }
+let visualCount=-1,webCheck=0,webRevision=0;
+function webPanel(bridge,signed){
+ const available=signed&&auth?.device&&bridge.webStatus;
+ $('webPanel').hidden=!available;
+ if(!available)return;
+ const w=JSON.parse(bridge.webStatus());
+ $('webMessage').textContent=w.message||(w.enabled?'웹 자동 확인 켜짐':'캘린더와 별도로 연결해 주세요.');
+ $('webStart').disabled=w.busy;
+ $('webStart').textContent=w.enabled?'웹 다시 연결':'비주얼 웹 연결';
+ $('webStop').hidden=!w.enabled;
+ if(!w.busy&&w.revision!==webRevision&&!busy&&!$('editor').open){
+  webRevision=w.revision;
+  const g=generation,rows=records;
+  readOverview(rows).then(()=>{if(g===generation&&records===rows&&!$('editor').open)render()})
+ }
+ if(w.enabled&&!w.busy&&!busy&&!document.hidden&&!$('editor').open&&Date.now()-webCheck>=300000){
+  webCheck=Date.now();bridge.webRefresh(false)
+ }
+}
+$('webStart').onclick=()=>{webCheck=Date.now();window.VisualLink.webRefresh(true)};
+$('webStop').onclick=()=>window.VisualLink.webStop();
+
+function showVisual(){
+ const bridge=window.VisualLink;
+ if(!bridge)return;
+ const v=JSON.parse(bridge.status()),signed=mode==='cloud';
+ webPanel(bridge,signed);
+ $('visual').hidden=false;
+ $('visual').classList.toggle('live',!!v.on);
+ $('visualState').textContent=v.on?v.busy?'동기화 중…':signed?v.message:'자동 연결 켜짐 · 계정 연결 후 확인':'수입과 지출을 자동으로 가져오세요';
+ $('vAction').textContent=v.on?'관리':'연결';
+ $('vEnable').hidden=!!v.on;
+ $('vEnable').disabled=!!v.connecting;
+ $('vEnable').textContent=v.connecting?'연결 확인 중…':signed?'자동 연결하기':'개인 장부 로그인';
+ $('vRefresh').hidden=!v.on||!signed;
+ $('vRefresh').disabled=!!v.busy;
+ $('vDisable').hidden=!v.on;
+ $('vStatus').textContent=v.on?'자동 연결 켜짐':v.connecting?'연결 확인 중':'자동 연결 꺼짐';
+ $('vReport').textContent=v.on&&signed?v.message:v.on?'연결된 계정으로 로그인하면 결과를 볼 수 있어요.':signed?(v.feedback||'Firebase 로그인 완료 · 자동 연결하기를 눌러 주세요.'):mode==='local'?'기기 모드입니다. 장부를 닫은 뒤 Firebase로 로그인하세요.':'개인 장부에서만 연결할 수 있어요.';
+ $('vTime').textContent=v.on&&signed&&v.time?'마지막 확인 '+new Date(v.time).toLocaleString('ko-KR'):'';
+ if(signed&&v.on&&!v.busy&&!busy&&!$('editor').open&&v.count!==visualCount){
+  const refresh=visualCount>=0;visualCount=v.count;if(refresh){webCheck=0;sync()}
+ }
+ if(!v.on)visualCount=0;
+}
+let visualTimer;
+function visualPoll(){
+ clearTimeout(visualTimer);
+ if(!document.hidden)showVisual();
+ visualTimer=setTimeout(visualPoll,$('vSettings').open?1000:12000)
+}
+$('visual').onclick=()=>{$('vSettings').showModal();visualPoll()};
+$('vEnable').onclick=()=>{
+ if(mode!=='cloud'){ $('vSettings').close();settings();return }
+ window.VisualLink.connect(auth.device?'':auth.refresh);showVisual()
+};
+$('vRefresh').onclick=()=>{window.VisualLink.refresh();$('vReport').textContent='기기에서 확인 중…'};
+$('vDisable').onclick=()=>{window.VisualLink.stop();showVisual()};
 function closeBook(){
+ overview=null;matchedCards.clear();cardFilter='';
+ $('resumePanel').hidden=true;retryOnResume=false;
  generation++;auth=null;vault=null;salt=null;mode='';records=[];active=null;syncTime='';tab=0;$('login').reset();$('form').reset();$('ident').textContent='';render()
 }
+async function restoreBook(){
+ if(!session)return restoreBrowser();
+ if(!session||busy||mode||document.querySelector('dialog[open]')||!session.available())return;
+ restoring=true;busy=true;retryOnResume=false;
+ $('shell').inert=true;$('content').hidden=true;$('resumePanel').hidden=true;
+ $('connect').querySelector('span').textContent='연결 중';
+ report('저장된 계정으로 개인 장부를 여는 중…');
+ try{
+  const t=await deviceToken();
+  auth={device:true,uid:t.uid,id:t.id,expire:Date.now()+3300000,uri:base+encodeURIComponent(t.uid)+'/entries'};
+  mode='cloud';await reload()
+ }catch(e){
+  closeBook();
+  const expired=e.status===401;
+  retryOnResume=!expired&&e.status!==403;
+  $('resumePanel').hidden=false;
+  report('개인 장부를 열지 못했어요.');
+  $('resumeNote').textContent=expired?'인증이 만료됐어요. 계정 연결에서 다시 로그인해 주세요.':e.status===403?error(e):'로그인은 유지 중이에요. 인터넷 연결을 확인하고 다시 연결해 주세요.';
+  $('retryAccount').hidden=expired;
+ }finally{
+  busy=false;restoring=false;$('shell').inert=false;$('content').hidden=false;showVisual();
+  if(queuedShare){const share=queuedShare;queuedShare='';window.reviewSharedText(share)}
+ }
+}
+$('retryAccount').onclick=restoreBook;
+$('forgetAccount').onclick=async()=>{if(!busy&&!session){const ok=await forgetBrowser();closeBook();if(!ok)report('브라우저 저장소를 확인해 주세요.');return}if(!busy&&session){window.VisualLink?.webStop?.();const ok=session.forget();closeBook();showVisual();if(!ok)report('로그인 정보 삭제에 실패했어요. 기기 저장소를 확인해 주세요.')}};
 function settings(){
+ if(restoring)return;
  $('signin').hidden=!!mode;$('signed').hidden=!mode;$('refresh').hidden=mode!=='cloud';
- $('ident').textContent=mode==='cloud'?'Firebase에 연결됨 · '+auth.email:'이 기기에만 저장 중';
+ $('ident').textContent=mode==='cloud'?'Firebase에 연결됨'+(auth.email?' · '+auth.email:'')+(auth.device||auth.saved?' · 로그인 유지 중':''):'이 기기에만 저장 중';
+ $('logout').textContent=mode==='cloud'&&session?'로그아웃 및 자동 연결 해제':mode==='cloud'?'로그아웃':'장부 닫기';
  $('notice').textContent='';$('devicePass').value='';$('localForm').open=false;
  try{$('device').textContent=localStorage.getItem(storage)?'장부 잠금 해제':'새 기기 장부 만들기'}catch{}
  $('settings').showModal()
 }
-function connected(){ $('settings').close();$('login').reset();if(pending)edit() }
+function connected(){ $('resumePanel').hidden=true;retryOnResume=false;$('settings').close();$('login').reset();if(pending)edit();showVisual() }
 $('localLogin').onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;
  try{await openVault($('devicePass').value);records=await localData();if(!$('settings').open){closeBook();return}mode='local';render();connected()}
  catch{vault=null;$('notice').textContent='기기 암호 또는 브라우저 저장소를 확인해 주세요.'}
@@ -136,12 +462,35 @@ $('login').onsubmit=async e=>{
  try{
  const info=await request('https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key='+apiKey,'POST',{email:$('email').value.trim(),password:$('password').value,returnSecureToken:true});
  if(!$('settings').open)return;
- auth={email:info.email,id:info.idToken,refresh:info.refreshToken,expire:Date.now()+3300000,uri:base+encodeURIComponent(info.localId)+'/entries'};
- mode='cloud';await reload();connected()
+ auth={uid:info.localId,email:info.email,id:info.idToken,refresh:info.refreshToken,expire:Date.now()+3300000,uri:base+encodeURIComponent(info.localId)+'/entries'};
+ mode='cloud';await reload();
+ if(!session&&browserVault&&$('settings').open){
+  if($('keepLogin').checked){
+   try{await rememberBrowser(auth)}
+   catch{report('장부는 열렸지만 로그인 유지에 실패했어요. 이 브라우저의 저장소를 확인하세요.')}
+  }else if(retryOnResume&&!await forgetBrowser())report('기존 로그인 저장 여부를 확인하지 못했어요.')
+ }
+ if(session){
+  if(session.remember(info.localId,info.refreshToken)){
+   auth.device=true;auth.uid=info.localId;delete auth.refresh;
+   await readOverview(records);render()
+  }else report('장부는 열렸지만 로그인 유지에 실패했어요. 휴대폰 저장 공간을 확인해 주세요.')
+ }
+ connected()
  }catch(e){closeBook();$('notice').textContent=error(e)}finally{busy=false;$('password').value=''}
 };
-$('logout').onclick=()=>{if(!busy){closeBook();$('settings').close()}};
-$('settings').onclose=()=>{$('password').value='';$('devicePass').value=''};
+$('logout').onclick=async()=>{
+ if(busy){$('notice').textContent='동기화가 끝나면 다시 눌러 주세요.';return}
+ let ok=true;
+ if(mode==='cloud'){
+  if(session){window.VisualLink?.webStop?.();ok=session.forget();}
+  else if(browserVault&&auth?.saved){busy=true;try{ok=await forgetBrowser()}finally{busy=false}}
+  else if(window.VisualLink)window.VisualLink.stop()
+ }
+ closeBook();showVisual();$('settings').close();
+ if(!ok)report('로그인 정보 삭제에 실패했어요. 기기 저장소를 확인해 주세요.')
+};
+$('settings').onclose=()=>{$('password').value='';$('devicePass').value='';if(!mode)pending=null};
 $('refresh').onclick=sync;
 $('connect').onclick=settings;
 $('help').onclick=()=>$('info').showModal();
@@ -151,42 +500,96 @@ function updateCats(){
  $('hint').textContent=({'이체':'본인 계좌 이동·간편결제 충전은 지출에 더하지 않습니다.','대납':'공동 비용을 먼저 냈을 때 선택하세요.','정산 입금':'대납 차액에서만 차감합니다.','환불':'개인 지출에서 차감합니다. 공용 비용은 대납 환불로 기록하세요.','카드대금':'승인 내역과 중복되지 않도록 개인 지출에서 제외합니다.'})[k]||''
 }
 $('kind').innerHTML=opts(types);$('source').innerHTML=opts(methods);$('kind').onchange=updateCats;
+let creation=null;
 function edit(r){
  if(!mode){settings();return}
- active=r||null;
- $('warning').textContent='';$('editTitle').textContent=r?'거래 수정':pending?'알림 확인':'거래 기록';$('remove').hidden=!r;
+ active=r||null;creation=null;
+ $('warning').textContent='';$('editTitle').textContent=r?'거래 수정':pending?'가져온 거래 확인':'거래 기록';$('remove').hidden=!r;
  $('origin').textContent=mode==='cloud'?'저장을 누르면 이 항목을 개인 Firebase 장부에 반영합니다.':'이 기기의 브라우저 저장소에 기록합니다.';
+ $('origin').classList.toggle('review',!!pending);
+ $('kind').innerHTML=(pending&&!pending.kind?'<option value="">구분 선택</option>':'')+opts(types);
+ $('source').innerHTML=(pending&&!pending.source?'<option value="">수단 선택</option>':'')+opts(methods);
+ if(pending)$('origin').textContent=(pending.date?'날짜와 금액을 확인하세요. ':'날짜가 없어 오늘로 채웠어요. ')+(pending.incoming?'입금은 수입·정산·이체 중에서 선택하세요. ':'구분과 결제 수단을 확인하세요. ')+(mode==='cloud'?'저장 시 개인 장부에 반영돼요.':'이 기기에만 저장돼요.');
  $('amount').value=r?.amount||pending?.amount||'';$('merchant').value=r?.merchant||'';
  $('date').value=r?.date||pending?.date||dateK();
- $('source').value=r?.source||pending?.source||methods[0];
- $('kind').value=r?.kind||pending?.kind||types[0];updateCats();if(r)$('cat').value=r.cat;
+ $('source').value=r?.source??pending?.source??methods[0];
+ $('kind').value=r?.kind??pending?.kind??types[0];updateCats();if(r)$('cat').value=r.cat;
+ if(pending?.cat)$('cat').value=pending.cat;
+ if(pending&&['지출','환불'].includes(pending.kind))$('cat').value='기타';
  $('editor').showModal()
 }
 $('create').onclick=()=>edit();
-$('editor').onclose=()=>{pending=null;active=null};
+$('editor').onclose=()=>{pending=null;active=null;creation=null};
+$('editor').oncancel=e=>{if(busy)e.preventDefault()};
 $('merchant').onchange=()=>{
  if(active)return;
  const s=$('merchant').value;
- if(/코트 예약|코트비|테니스공/.test(s)&&$('kind').value==='지출'){
+ const rule=ledgerView({merchant:s,kind:$('kind').value});
+ if(rule.kind!==$('kind').value){
+  $('kind').value=rule.kind;updateCats();$('cat').value=rule.cat;
+ }else if(/코트 예약|코트비|테니스공/.test(s)&&$('kind').value==='지출'){
  $('kind').value='대납';updateCats();$('cat').value=/테니스공/.test(s)?'클럽 A':'기타 대납';$('hint').textContent='클럽 대납으로 추정했어요. 소속과 금액을 확인하세요.'
  }else if(/구글|Google Ireland|유튜브/i.test(s)&&$('kind').value==='수입')$('cat').value='유튜브';
  else if(/레슨|테니스|클럽회비/.test(s)&&$('kind').value==='지출')$('cat').value='테니스'
 };
 function uid(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('')}
-async function change(r,del){
+// Same first payment from two unsynchronised clients competes for one create.
+// A confirmed separate purchase gets its own random ID. Retries reuse the draft.
+async function assignIdentity(r,separate){
+ const key=JSON.stringify(['entry-v1',auth.uri,r.date,r.source,r.kind,r.amount,r.merchant.normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase()]);
+ if(!creation||creation.key!==key){
+  const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',encode.encode(key)));
+  const first=Array.from(bytes.slice(0,16),n=>n.toString(16).padStart(2,'0')).join('');
+  creation={key,id:separate||records.some(x=>x.id===first)?uid():first,created:r.created}
+ }
+ r.id=creation.id;r.created=creation.created
+}
+async function commitEntry(r,del){
+ if((del&&!active)||(active&&(!active.version||active.id!==r.id)))throw Object.assign(Error(),{status:412});
+ const currentDocument=active?{updateTime:active.version}:{exists:false};
+ const uri=base.slice(0,-'/users/'.length)+':commit';
+ const name=decodeURIComponent(new URL(auth.uri).pathname.slice('/v1/'.length))+'/'+r.id;
+ const fields={};for(const k of entryKeys)fields[k]=typeof r[k]==='number'?{integerValue:String(r[k])}:{stringValue:r[k]};
+ const write=del?{delete:name,currentDocument}:{update:{name,fields},currentDocument};
+ const bearer=await token();
+ try{
+  const resp=await request(uri,'POST',{writes:[write]},bearer);
+  if(!Array.isArray(resp.writeResults)||resp.writeResults.length!==1)incomplete();
+  return del?r:unpack({name,fields,updateTime:resp.writeResults[0].updateTime})
+ }catch(e){
+  // A missing acknowledgement does not tell us whether the server wrote the row.
+  if(active&&(e.status===403||e.status===404)){
+   // A rule inspecting the previous resource can reject an edit after a peer deleted it.
+   try{await request(auth.uri+'/'+r.id,'GET',null,bearer)}
+   catch(check){if(check.status===404)throw Object.assign(Error(),{status:412})}
+   throw e
+  }
+  if(!e.status||e.status>=500||e.status===412){
+   let remote;
+   try{
+    const doc=await request(auth.uri+'/'+r.id,'GET',null,bearer);
+    if(doc.name===name)remote=unpack(doc)
+   }catch(readError){
+    if(del&&readError.status===404&&e.status!==412)return r
+   }
+   if(!del&&remote&&entryKeys.every(k=>remote[k]===r[k]))return remote
+  }
+  throw e
+ }
+}
+async function change(r,del,separate=false){
  if(busy){$('warning').textContent='동기화가 끝나면 다시 눌러 주세요.';return}
  if(!valid(r)||/(\d[\s-]*){10,}|비밀번호|인증번호|OTP/i.test(r.merchant)){$('warning').textContent='내용과 금액을 확인하고 개인정보를 제외해 주세요.';return}
  busy=true;$('submit').disabled=true;$('remove').disabled=true;
  try{
  let list=mode==='local'?await localData():records;
  if(mode==='cloud'){
- const cond=active?'updateTime='+encodeURIComponent(active.version):'exists=false';
- const uri=auth.uri+'/'+r.id+'?currentDocument.'+cond;
- const fields={};for(const k of ['amount','created','date','merchant','kind','source','cat'])fields[k]=typeof r[k]==='number'?{integerValue:String(r[k])}:{stringValue:r[k]};
- const resp=await request(uri,del?'DELETE':'PATCH',del?null:{fields},await token());if(!del)r=unpack(resp)
+  if(!active&&!del)await assignIdentity(r,separate);
+  r=await commitEntry(r,del)
  }
  let updated=list.filter(x=>x.id!==r.id);if(!del)updated.push(r);
  if(mode==='local')await persist(updated);
+ if(mode==='cloud')await readOverview(updated);
  records=updated;$('editor').close();month=r.date.slice(0,7);filter='전체';render()
  }catch(e){$('warning').textContent=error(e)}finally{busy=false;$('submit').disabled=false;$('remove').disabled=false}
 }
@@ -195,8 +598,9 @@ $('form').onsubmit=e=>{
  if(!/^\d{1,12}$/.test(val)){$('warning').textContent='원 단위 정수 금액을 확인하세요.';return}
  const r={id:active?.id||uid(),created:active?.created||Date.now(),amount:Number(val)};
  for(const k of ['date','kind','source','cat','merchant'])r[k]=$(k).value.trim();
- if(!active&&records.some(x=>x.date===r.date&&x.amount===r.amount&&x.source===r.source&&x.kind===r.kind)&&!window.confirm('같은 날짜, 결제 수단, 구분, 금액의 거래가 있어요. 별도 거래가 맞나요?'))return;
- change(r,false)
+ const separate=!active&&records.some(x=>x.date===r.date&&x.amount===r.amount&&x.source===r.source&&x.kind===r.kind);
+ if(separate&&!window.confirm('같은 날짜, 결제 수단, 구분, 금액의 거래가 있어요. 별도 거래가 맞나요?'))return;
+ change(r,false,separate)
 };
 $('remove').onclick=()=>$('confirm').showModal();$('cancel').onclick=()=>$('confirm').close();
 $('yes').onclick=()=>{$('confirm').close();if(active)change(active,true)};
@@ -204,14 +608,75 @@ $('prev').onclick=()=>{month=move(-1);render()};$('next').onclick=()=>{month=mov
 document.addEventListener('click',e=>{
  const b=e.target.closest('button');if(!b)return;
  if(b.classList.contains('cross')){if(!busy)b.closest('dialog').close();return}
+ if(b.dataset.card!==undefined){cardFilter=b.dataset.card;tab=2;render();document.querySelector('.detailHead')?.scrollIntoView({block:'center'});return}
  if(b.dataset.page!==undefined)nav(+b.dataset.page);
  if(b.dataset.filter){filter=b.dataset.filter;render()}
- if(b.dataset.edit)edit(records.find(x=>x.id===b.dataset.edit))
+ if(b.dataset.edit)edit(ledgerView(records.find(x=>x.id===b.dataset.edit)))
 });
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&mode&&!document.querySelector('dialog[open]'))sync()});
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden||document.querySelector('dialog[open]'))return;
+ if(mode){if(Date.now()-webCheck>60000)webCheck=0;sync();visualPoll()}else if(retryOnResume)restoreBook()
+});
+window.addEventListener('online',()=>{if(retryOnResume)restoreBook();else if(mode==='cloud'&&!document.querySelector('dialog[open]'))sync()});
 window.addEventListener('storage',e=>{if(e.key===storage&&mode==='local')sync()});
-window.onReviewedAlert=(source,kind,amount,date)=>{
- if(!methods.includes(source)||!types.includes(kind)||!Number.isSafeInteger(amount)||amount<1||amount>999999999999||!/^\d{4}-\d{2}-\d{2}$/.test(date)||document.querySelector('dialog[open]'))return false;
- pending={source,kind,amount,date};edit();return true
+// User-provided text only. Never use a clipboard API, background listener or network parser.
+function parseSnippet(raw,today=dateK()){
+ if(!raw||raw.length>600)return {error:'짧은 거래 문구 한 건만 넣어 주세요.'};
+ const s=raw.normalize('NFKC').replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g,'').replace(/\s+/g,' ').trim();
+ const flat=s.replace(/\s/g,'');
+ if(/인증|비번|비밀|코드|보안|카드번호|계좌번호|승인번호|로그인|otp|pass(word|code)|verify|verification|https?:|www\./i.test(flat)||/(?:\d-?){13,}|\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{4}/.test(s))
+   return {error:'민감한 정보나 링크가 있을 수 있어요. 거래 종류와 금액만 넣어 주세요.'};
+ if(/예정|예상|광고|이벤트|거절|거부|실패|요청|미완료|한도초과|처리중|보류|잔액부족|안내문|포인트|할인쿠폰/.test(flat))
+   return {error:'완료된 거래인지 확인할 수 없어요. 거래 내역에서 확인해 주세요.'};
+ const money=/(?:[+-]\s*)?(?:[1-9]\d{0,2}(?:,\d{3}){1,3}|[1-9]\d{0,11})\s*원/g;
+ const stripped=s.replace(/(?:잔액|잔고|누적(?:금액|이용액)?|사용가능(?:금액)?|결제가능(?:금액)?)\s*[:：]?\s*[+-]?\s*[\d,]+\s*원/g,' ');
+ const amounts=[...stripped.matchAll(money)];
+ if(amounts.length!==1||/[\d,.]$|[,.]\s+$/.test(stripped.slice(0,amounts[0].index))||
+    (stripped.match(/[\d,]\s*원/g)||[]).length!==1)
+   return {error:'거래 금액을 한 개만 넣어 주세요. 예) 출금 12,000원'};
+ const amount=Number(amounts[0][0].replace(/\D/g,''));
+ if(!Number.isSafeInteger(amount)||amount<=0||amount>999999999999)return {error:'금액을 확인해 주세요.'};
+ const sources=[['신한은행',/신한은행|신한SOL뱅크|신한쏠뱅크/i],['신한카드',/신한카드|신한SOL페이|신한쏠페이|신한플레이/i],['토스뱅크',/토스(?!증권|페이)|TOSSBANK/i],['카카오페이',/카카오페이|KAKAOPAY/i],['현대카드',/현대카드/],['네이버페이',/네이버페이/]].filter(x=>x[1].test(flat));
+ const source=sources.length===1?sources[0][0]:'';
+ let kind='',incoming=false;
+ if(/환불|승인취소|결제취소|취소완료|취소/.test(flat))kind='환불';
+ else if(/카드(?:결제|이용)?대금|카드값/.test(flat))kind='카드대금';
+ else if(/내계좌|본인계좌|충전/.test(flat))kind='이체';
+ else if(/입금|받았|받기완료|보내주/.test(flat))incoming=true;
+ else if(/이체|송금|보냈/.test(flat))kind='이체';
+ else if(/출금|승인|결제|사용하셨/.test(flat))kind='지출';
+ const dm=s.match(/(?:^|[^\d])(?:(20\d\d)[./년-]\s*)?(\d{1,2})[./월-]\s*(\d{1,2})(?:일|(?=[^\d]|$))/);
+ let date='';
+ if(dm){
+   const md=dm[2].padStart(2,'0')+'-'+dm[3].padStart(2,'0');
+   const year=dm[1]||Number(today.slice(0,4))-(md>today.slice(5)?1:0);
+   date=year+'-'+md;
+   if(!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date||date>today)return {error:'날짜가 모호해요. 날짜를 빼거나 연·월·일을 확인해 주세요.'}
+ }
+ const rule=ledgerView({merchant:s,kind:incoming?'수입':kind});
+ if(['대납','정산 입금','대납 환불'].includes(rule.kind))return {amount,kind:rule.kind,cat:rule.cat,source,date,incoming};
+ return {amount,kind,source,date,incoming}
+}
+function showImport(message=''){
+ $('snippet').value='';$('importError').textContent=message;
+ if(!$('importDialog').open)$('importDialog').showModal()
+}
+function acceptSnippet(raw){
+ const draft=parseSnippet(raw);
+ $('snippet').value='';
+ if(draft.error){showImport(draft.error);return}
+ $('importDialog').close();pending=draft;edit()
+}
+$('openImport').onclick=()=>showImport();
+$('parse').onclick=()=>acceptSnippet($('snippet').value);
+$('importDialog').onclose=()=>{$('snippet').value='';$('importError').textContent=''};
+window.reviewSharedText=data=>{
+ if(restoring&&typeof data==='string'&&data.length<=3500&&!queuedShare){queuedShare=data;return true}
+ if(busy||document.querySelector('dialog[open]')||typeof data!=='string'||data.length>3500)return false;
+ try{acceptSnippet(new TextDecoder().decode(Uint8Array.from(atob(data),x=>x.charCodeAt(0))));return true}
+ catch{return false}
 };
 render();
+if(window.VisualLink)visualPoll();
+if(session){$('rememberNote').hidden=false;restoreBook()}
+else if(browserVault){$('browserRemember').hidden=false;restoreBrowser()}

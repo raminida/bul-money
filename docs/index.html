@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#123d33">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://identitytoolkit.googleapis.com https://firestore.googleapis.com https://securetoken.googleapis.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://identitytoolkit.googleapis.com https://firestore.googleapis.com https://securetoken.googleapis.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'">
 <title>불양TV · 내 돈 관리</title>
-<link rel="icon" href="./mark.svg"><link rel="stylesheet" href="./style.css">
-<script defer src="./app.js"></script>
+<link rel="icon" href="./mark.svg"><link rel="stylesheet" href="./style.css?v=150web1">
+<script defer src="./app.js?v=150web1"></script>
 </head>
 <body>
 <div id="shell">
@@ -18,17 +18,48 @@
 <main>
 <div class="bar"><div class="months"><button id="prev" aria-label="이전 달">‹</button><button id="month" title="이번 달로 이동"></button><button id="next" aria-label="다음 달">›</button></div>
 <button id="create" class="primary">＋ 거래 기록</button></div>
-<div id="status" role="status"></div><div id="content"></div>
-<footer>불양TV 머니 &nbsp; / &nbsp; 직접 기록한 거래 기준 &nbsp; · &nbsp; <button id="help">사용 안내</button></footer>
+<div class="quick"><button id="openImport" type="button"><span class="clipMark" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M8 5H5a1 1 0 0 0-1 1v15h16V6a1 1 0 0 0-1-1h-3M8 3h8v5H8zM8 12h8M8 16h5"/></svg></span><span>거래 붙여넣기<small>한 건씩 금액과 구분을 채워요</small></span><span aria-hidden="true">›</span></button>
+<button id="visual" type="button" hidden><span class="vLight"></span><span><strong>비주얼 가계부</strong><small id="visualState"></small></span><span id="vAction">연결</span></button>
+</div><div id="status" role="status"></div>
+<div id="resumePanel" class="vPanel" hidden><b id="resumeNote" role="status"></b>
+<button type="button" id="retryAccount" class="primary wide">다시 연결</button>
+<button type="button" id="forgetAccount" class="secondary wide">이 기기에서 로그아웃</button></div>
+<div id="content"></div>
+<footer>불양TV 머니 1.5.0 &nbsp; · &nbsp; <button id="help">사용 안내</button></footer>
 </main></div>
+<dialog id="importDialog" aria-labelledby="pasteTitle">
+<div class="row"><h2 id="pasteTitle">거래 문구 가져오기</h2><button type="button" class="cross" aria-label="닫기">×</button></div>
+<p class="muted">금융 앱에서 복사한 거래 한 건을 붙여넣으세요. 인증번호, 비밀번호, 계좌·카드번호는 빼 주세요.</p>
+<label>거래 문구<textarea rows="4" id="snippet" autocomplete="off" autocapitalize="off" spellcheck="false" autocorrect="off" placeholder="예) 신한카드 승인 12,000원"></textarea></label>
+<p class="muted">이 기기에서만 분석해요. 문구 원문은 저장하거나 전송하지 않아요.</p>
+<p id="importError" role="alert"></p>
+<button type="button" class="primary wide" id="parse">거래 확인하기</button>
+</dialog>
+<dialog id="vSettings" aria-labelledby="vTitle">
+<div class="row"><h2 id="vTitle">비주얼 가계부 <small>1.5.0</small></h2><button type="button" class="cross" aria-label="닫기">×</button></div>
+<div class="vPanel" id="webPanel" hidden>
+<b>카드별 이용액 · 통장 잔액</b>
+<p id="webMessage" role="status"></p>
+<small>공식 웹에 이메일로 한 번 로그인하면 앱을 열 때와 사용 중 5분마다 확인해요. 확인한 금액과 카드 연결 정보는 이 기기에만 보관해요.</small>
+<button type="button" id="webStart" class="primary wide">비주얼 웹 연결</button>
+<button type="button" id="webStop" class="secondary wide" hidden>웹 연결 해제</button>
+</div>
+<div class="vPanel"><b id="vStatus"></b><p id="vReport" role="status"></p><small id="vTime"></small></div>
+<p>이 휴대폰의 <b>visual-수입</b>과 <b>visual-지출</b>에서 최근 31일의 새 거래를 개인 Firebase 장부에 추가해요.</p>
+<p class="muted">캘린더에 없는 거래는 가져올 수 없어요. 일별 합계와 상세 내역이 맞을 때만 상세 내역을 저장해요. 같은 날 여러 일정에 반복된 같은 상호·금액은 한 번만 세고, 한 일정 안의 반복 결제는 각각 세요. 기존 장부는 수정하지 않으며 수기 내역과 중복될 수 있어요.</p>
+<button id="vEnable" class="primary wide">자동 연결하기</button>
+<button id="vRefresh" class="primary wide" hidden>지금 가져오기</button>
+<button id="vDisable" class="secondary wide" hidden>자동 연결 끄기</button>
+<p class="muted">캘린더 일정 변경 시 확인하고 약 30분마다 다시 확인해요. 절전 상태에서는 늦어질 수 있어요. 자동 연결을 꺼도 개인 장부 로그인은 유지돼요.</p>
+</dialog>
 <dialog id="editor">
 <form id="form">
 <div class="row"><h2 id="editTitle">거래 기록</h2><button type="button" class="cross" aria-label="닫기">×</button></div>
 <p class="muted" id="origin"></p>
 <label>금액 (원)<input id="amount" required type="text" inputmode="numeric" maxlength="15" placeholder="0"></label>
-<div class="pair"><label>거래 구분<select id="kind"></select></label><label>날짜<input id="date" type="date" required></label></div>
+<div class="pair"><label>거래 구분<select id="kind" required></select></label><label>날짜<input id="date" type="date" required></label></div>
 <label>내용<input id="merchant" required maxlength="48" placeholder="예) 점심, 유튜브 입금" autocomplete="off"></label>
-<div class="pair"><label>결제 수단<select id="source"></select></label><label id="catlabel">분류<select id="cat"></select></label></div>
+<div class="pair"><label>결제 수단<select id="source" required></select></label><label id="catlabel">분류<select id="cat"></select></label></div>
 <p id="hint" class="muted"></p><p id="warning" role="alert"></p>
 <div class="row"><button id="remove" type="button">삭제</button><button class="primary wide" id="submit">저장</button></div>
 </form>
@@ -39,6 +70,11 @@
 <p class="muted">본인 계정으로 로그인하면 승인한 거래가 불양TV 전용 Firebase에 저장되고, 휴대폰과 PC에서 함께 볼 수 있어요.</p>
 <form id="login"><label>이메일<input id="email" type="email" required autocomplete="username"></label>
 <label>앱 전용 비밀번호<input id="password" type="password" required autocomplete="current-password" placeholder="금융 비밀번호를 입력하지 마세요"></label>
+<div id="browserRemember" hidden>
+<label class="keepLogin"><input type="checkbox" id="keepLogin">이 브라우저에서 로그인 유지</label>
+<small>개인 PC에서만 선택하세요. 브라우저를 다시 열면 장부가 열립니다. 비밀번호는 저장하지 않아요.</small>
+</div>
+<p id="rememberNote" class="muted" hidden>이 휴대폰에서 로그인을 유지해요. 비밀번호는 저장하지 않아요. 휴대폰 잠금을 풀 수 있는 사람은 장부를 열 수 있어요.</p>
 <button class="primary wide">로그인</button></form>
 <details id="localForm"><summary class="secondary wide" style="cursor:pointer;border-radius:12px;text-align:center">이 기기에만 기록</summary>
 <form id="localLogin"><label>기기 장부 암호 · 10자 이상<input id="devicePass" required type="password" minlength="10" autocomplete="off"></label>
@@ -52,8 +88,8 @@
 <dialog id="info"><div class="row"><h2>기록하는 방법</h2><button class="cross" aria-label="닫기">×</button></div>
 <p>① 내 장부에서 계정을 연결하거나 기기 모드를 선택하세요. 연결 전에는 빈 화면을 보여 줍니다.</p>
 <p>② 신용카드는 승인일에 지출로 기록하고, 통장에서 빠지는 카드 대금은 ‘카드대금’으로 기록하세요. 취소와 환불은 같은 분류의 ‘환불’로 기록하세요.</p>
-<p>③ 계좌 간 이체와 페이 충전, 청약, 가족 자금은 생활비에서 분리합니다. 테니스 공용 비용은 ‘대납’, 돌려받은 금액은 ‘정산 입금’입니다. 개인 레슨·회비는 ‘지출’로 기록하세요.</p>
-<p>④ 안드로이드 알림 도우미는 별도 설치합니다. 도우미로 가져온 금액과 구분을 확인한 후 저장하세요. 금융 비밀번호, 카드번호, OTP는 기록하지 마세요.</p>
-<p>⑤ ‘수입’에는 실제로 받은 금액만 기록하세요. 유튜브 예상 수익과 투자 원금은 더하지 않습니다. 계좌 잔액이나 명세서를 자동 조회하지 않습니다.</p></dialog>
+<p>③ 월간 지출은 개인 지출에서 개인 환불을 뺀 금액입니다. 대납과 정산 입금, 대납 환불은 지출과 수입에서 모두 제외합니다. 카드별 이용액은 대납을 포함합니다. 계좌 이체, 저축, 가족 자금, 카드대금은 지출에 다시 더하지 않습니다.</p>
+<p>④ 거래 문구를 붙여넣거나 안드로이드에서 텍스트 한 건을 불양TV 머니로 공유하세요. 자동으로 알림을 읽지 않습니다. 금액과 날짜를 확인하고 내용을 직접 적어 저장하세요.</p>
+<p>⑤ ‘수입’에는 실제로 받은 금액만 기록하세요. 유튜브 예상 수익과 투자 원금은 더하지 않습니다. 비주얼 웹에서 확인한 잔액과 카드 연결 정보는 휴대폰에서만 표시됩니다. PC에서는 장부에 카드가 명시된 거래만 카드별로 집계합니다.</p></dialog>
 <dialog id="confirm"><h2>이 거래를 삭제할까요?</h2><p>삭제한 거래는 복구할 수 없습니다.</p><div class="pair"><button id="cancel" class="secondary">취소</button><button class="primary" id="yes">삭제</button></div></dialog>
 </body></html>
