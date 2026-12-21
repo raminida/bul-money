@@ -1,0 +1,12 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="kr.bulyang.money.alerts" android:versionCode="1" android:versionName="1.0.0">
+ <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35"/>
+ <queries><package android:name="kr.bulyang.money"/></queries>
+ <application android:icon="@drawable/icon" android:label="불양TV 알림함" android:allowBackup="false" android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:supportsRtl="true">
+  <activity android:name=".Main" android:windowSoftInputMode="adjustResize" android:exported="true" android:launchMode="singleTop" android:configChanges="orientation|screenSize|keyboardHidden">
+   <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+  </activity>
+  <service android:name=".Alerts" android:label="불양TV 알림함" android:exported="false" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+   <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
+  </service>
+ </application>
+</manifest>

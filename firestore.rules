@@ -1,0 +1,27 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    // Replace the placeholder in the Firebase console only, with your Authentication UID.
+    function owner(uid) {
+      return request.auth != null && request.auth.uid == uid
+          && uid == "REPLACE_WITH_PRIVATE_OWNER_UID";
+    }
+    function entry() {
+      let e = request.resource.data;
+      return e.keys().hasOnly(['amount','created','date','merchant','kind','source','cat'])
+        && e.amount is int && e.amount > 0 && e.amount <= 999999999999
+        && e.created is int && e.created > 0
+        && e.date is string && e.date.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+        && e.merchant is string && e.merchant.size() > 0 && e.merchant.size() <= 48
+        && e.kind in ['지출','수입','이체','카드대금','대납','정산 입금','환불','저축','가족 자금','대납 환불']
+        && e.source is string && e.source.size() <= 20
+        && e.cat is string && e.cat.size() <= 20;
+    }
+    match /users/{uid}/entries/{id} {
+      allow read: if owner(uid);
+      allow create: if owner(uid) && id.matches('[a-f0-9]{32}') && entry();
+      allow update: if owner(uid) && entry() && request.resource.data.created == resource.data.created;
+      allow delete: if owner(uid);
+    }
+  }
+}

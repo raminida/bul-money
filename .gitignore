@@ -1,0 +1,16 @@
+release/
+*.p12
+*.jks
+*.keystore
+*.protected
+.env*
+*.apk
+*.idsig
+node_modules/
+*.log
+*.json
+*.csv
+*.xlsx
+*.xls
+*.pdf
+*.zip

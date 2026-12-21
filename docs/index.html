@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#123d33">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://identitytoolkit.googleapis.com https://firestore.googleapis.com https://securetoken.googleapis.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>불양TV · 내 돈 관리</title>
+<link rel="icon" href="./mark.svg"><link rel="stylesheet" href="./style.css">
+<script defer src="./app.js"></script>
+</head>
+<body>
+<div id="shell">
+<header><div class="brand"><img src="./mark.svg" alt="" width="40"><span>불양TV <em>머니</em></span></div>
+<nav id="nav" aria-label="주 메뉴"></nav>
+<button id="connect"><i></i><span>계정 연결</span></button></header>
+<main>
+<div class="bar"><div class="months"><button id="prev" aria-label="이전 달">‹</button><button id="month" title="이번 달로 이동"></button><button id="next" aria-label="다음 달">›</button></div>
+<button id="create" class="primary">＋ 거래 기록</button></div>
+<div id="status" role="status"></div><div id="content"></div>
+<footer>불양TV 머니 &nbsp; / &nbsp; 직접 기록한 거래 기준 &nbsp; · &nbsp; <button id="help">사용 안내</button></footer>
+</main></div>
+<dialog id="editor">
+<form id="form">
+<div class="row"><h2 id="editTitle">거래 기록</h2><button type="button" class="cross" aria-label="닫기">×</button></div>
+<p class="muted" id="origin"></p>
+<label>금액 (원)<input id="amount" required type="text" inputmode="numeric" maxlength="15" placeholder="0"></label>
+<div class="pair"><label>거래 구분<select id="kind"></select></label><label>날짜<input id="date" type="date" required></label></div>
+<label>내용<input id="merchant" required maxlength="48" placeholder="예) 점심, 유튜브 입금" autocomplete="off"></label>
+<div class="pair"><label>결제 수단<select id="source"></select></label><label id="catlabel">분류<select id="cat"></select></label></div>
+<p id="hint" class="muted"></p><p id="warning" role="alert"></p>
+<div class="row"><button id="remove" type="button">삭제</button><button class="primary wide" id="submit">저장</button></div>
+</form>
+</dialog>
+<dialog id="settings">
+<div class="row"><h2>내 장부</h2><button type="button" class="cross" aria-label="닫기">×</button></div>
+<div id="signin">
+<p class="muted">본인 계정으로 로그인하면 승인한 거래가 불양TV 전용 Firebase에 저장되고, 휴대폰과 PC에서 함께 볼 수 있어요.</p>
+<form id="login"><label>이메일<input id="email" type="email" required autocomplete="username"></label>
+<label>앱 전용 비밀번호<input id="password" type="password" required autocomplete="current-password" placeholder="금융 비밀번호를 입력하지 마세요"></label>
+<button class="primary wide">로그인</button></form>
+<details id="localForm"><summary class="secondary wide" style="cursor:pointer;border-radius:12px;text-align:center">이 기기에만 기록</summary>
+<form id="localLogin"><label>기기 장부 암호 · 10자 이상<input id="devicePass" required type="password" minlength="10" autocomplete="off"></label>
+<button class="primary wide" id="device">기기 장부 열기</button></form>
+<p class="muted">이 암호는 기기에 저장하지 않습니다. 잊어버리면 기록을 복구할 수 없습니다.</p></details>
+<p class="muted">기기 모드는 이 브라우저의 암호화된 저장공간만 사용합니다. 공용 PC에서는 사용하지 마세요. 앱 삭제나 브라우저 데이터 삭제 시 기록이 사라집니다. 자동으로 서버에 올리지 않습니다.</p>
+</div>
+<div id="signed" hidden><p id="ident"></p><button id="refresh" class="secondary wide">지금 동기화</button><button id="logout" class="secondary wide">장부 닫기</button></div>
+<p id="notice" role="alert"></p>
+</dialog>
+<dialog id="info"><div class="row"><h2>기록하는 방법</h2><button class="cross" aria-label="닫기">×</button></div>
+<p>① 내 장부에서 계정을 연결하거나 기기 모드를 선택하세요. 연결 전에는 빈 화면을 보여 줍니다.</p>
+<p>② 신용카드는 승인일에 지출로 기록하고, 통장에서 빠지는 카드 대금은 ‘카드대금’으로 기록하세요. 취소와 환불은 같은 분류의 ‘환불’로 기록하세요.</p>
+<p>③ 계좌 간 이체와 페이 충전, 청약, 가족 자금은 생활비에서 분리합니다. 테니스 공용 비용은 ‘대납’, 돌려받은 금액은 ‘정산 입금’입니다. 개인 레슨·회비는 ‘지출’로 기록하세요.</p>
+<p>④ 안드로이드 알림 도우미는 별도 설치합니다. 도우미로 가져온 금액과 구분을 확인한 후 저장하세요. 금융 비밀번호, 카드번호, OTP는 기록하지 마세요.</p>
+<p>⑤ ‘수입’에는 실제로 받은 금액만 기록하세요. 유튜브 예상 수익과 투자 원금은 더하지 않습니다. 계좌 잔액이나 명세서를 자동 조회하지 않습니다.</p></dialog>
+<dialog id="confirm"><h2>이 거래를 삭제할까요?</h2><p>삭제한 거래는 복구할 수 없습니다.</p><div class="pair"><button id="cancel" class="secondary">취소</button><button class="primary" id="yes">삭제</button></div></dialog>
+</body></html>
