@@ -7,8 +7,8 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://identitytoolkit.googleapis.com https://firestore.googleapis.com https://securetoken.googleapis.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'">
 <title>불양TV · 내 돈 관리</title>
-<link rel="icon" href="./mark.svg"><link rel="stylesheet" href="./style.css?v=151web1">
-<script defer src="./app.js?v=151web1"></script>
+<link rel="icon" href="./mark.svg"><link rel="stylesheet" href="./style.css?v=160web1">
+<script defer src="./app.js?v=160web1"></script>
 </head>
 <body>
 <div id="shell">
@@ -25,7 +25,7 @@
 <button type="button" id="retryAccount" class="primary wide">다시 연결</button>
 <button type="button" id="forgetAccount" class="secondary wide">이 기기에서 로그아웃</button></div>
 <div id="content"></div>
-<footer>불양TV 머니 1.5.1 &nbsp; · &nbsp; <button id="help">사용 안내</button></footer>
+<footer>불양TV 머니 1.6.0 &nbsp; · &nbsp; <button id="help">사용 안내</button></footer>
 </main></div>
 <dialog id="importDialog" aria-labelledby="pasteTitle">
 <div class="row"><h2 id="pasteTitle">거래 문구 가져오기</h2><button type="button" class="cross" aria-label="닫기">×</button></div>
@@ -36,7 +36,7 @@
 <button type="button" class="primary wide" id="parse">거래 확인하기</button>
 </dialog>
 <dialog id="vSettings" aria-labelledby="vTitle">
-<div class="row"><h2 id="vTitle">비주얼 가계부 <small>1.5.1</small></h2><button type="button" class="cross" aria-label="닫기">×</button></div>
+<div class="row"><h2 id="vTitle">비주얼 가계부 <small>1.6.0</small></h2><button type="button" class="cross" aria-label="닫기">×</button></div>
 <div id="pcPanel" hidden>
 <div class="vPanel"><b id="pcState"></b><p id="pcMessage" role="status"></p><small id="pcChecked"></small></div>
 <button class="primary wide" id="pcSync" type="button">지금 동기화</button>
@@ -47,7 +47,7 @@
 <div class="vPanel" id="webPanel" hidden>
 <b>카드별 이용액 · 통장 잔액</b>
 <p id="webMessage" role="status"></p>
-<small>공식 웹에 이메일로 한 번 로그인하면 앱을 열 때와 사용 중 5분마다 확인해요. 카드 연결 정보와 계좌 잔액은 본인 전용 Firebase 요약에 저장해요.</small>
+<small>이 화면이나 장부를 열어 두면 PC 요청을 받아요. 잔액과 카드를 따로 확인하고 기존 결제는 보존해요.</small>
 <button type="button" id="webStart" class="primary wide">비주얼 웹 연결</button>
 <button type="button" id="webStop" class="secondary wide" hidden>웹 연결 해제</button>
 </div>

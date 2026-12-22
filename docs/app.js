@@ -75,48 +75,122 @@ function checkedSummary(input){
  });
  const total=payments.reduce((n,p)=>n+p.amount,0);
  if(!validAmount(total)||total!==input.totals?.[input.month])throw Error('total');
+ const tag=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v)?v:'';
+ const checkedTime=v=>typeof v==='string'&&/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(v)&&Number.isFinite(Date.parse(v.replace(' ','T')+':00+09:00'))?v:input.checked;
+ const extra={};
+ if(input.bankChecked||input.cardChecked){
+  extra.bankChecked=checkedTime(input.bankChecked);
+  extra.cardChecked=input.cardChecked===''?'':checkedTime(input.cardChecked);
+  extra.banksFresh=input.banksFresh===true;extra.cardsFresh=input.cardsFresh===true;
+  extra.retained=Number.isInteger(input.retained)&&input.retained>=0&&input.retained<=payments.length?input.retained:0
+ }
+ if(input.request&&tag(input.request.id)&&Number.isSafeInteger(input.request.at))extra.request={id:input.request.id,at:input.request.at};
+ if(tag(input.reply))extra.reply=input.reply;
+ if(Number.isSafeInteger(input.rev)&&input.rev>=stamp&&input.rev<=Date.now()+300000)extra.rev=input.rev;
  return {schema:1,asOf:stamp,month:input.month,checked:input.checked,web:input.web===true,
-         accounts,payments,totals:{[input.month]:total}}
+         accounts,payments,totals:{[input.month]:total},...extra}
 }
-async function exchangeSummary(a,local,g,seq){
+function summaryPath(a){
  const path=a.uri.replace(/\/entries$/,'/summaries/visual');
  if(path===a.uri)throw Error('summary path');
- const name=decodeURIComponent(new URL(path).pathname.slice(4));
- const live=()=>mode==='cloud'&&a===auth&&generation===g&&seq===summaryVersion;
- const bearer=await token();
- if(!live())return;
+ return path
+}
+async function summaryRead(a,bearer){
+ const path=summaryPath(a),name=decodeURIComponent(new URL(path).pathname.slice(4));
  let doc,cloud;
  try{doc=await request(path,'GET',null,bearer)}catch(e){if(e.status!==404)throw e}
- if(!live())return;
  if(doc){
   if(doc.name!==name||!doc.updateTime)throw Error('reference');
   cloud=checkedSummary(JSON.parse(doc.fields.payload.stringValue));
-  if(String(cloud.asOf)!==doc.fields.asOf.integerValue)throw Error('version');
+  if(String(cloud.rev??cloud.asOf)!==doc.fields.asOf.integerValue)throw Error('version')
  }
- if(local&&a.device&&(!cloud||local.asOf>cloud.asOf)){
-  const fields={asOf:{integerValue:String(local.asOf)},payload:{stringValue:JSON.stringify(local)}};
-  const currentDocument=doc?{updateTime:doc.updateTime}:{exists:false};
-  const result=await request(base.slice(0,-'/users/'.length)+':commit','POST',
-    {writes:[{update:{name,fields},currentDocument}]},bearer);
+ return {name,doc,cloud}
+}
+async function summaryCommit(state,next,bearer,extra=[]){
+ const {cloud,name,doc}=state;
+ const version=Math.max(next.asOf,(cloud?.rev??cloud?.asOf??0)+1);
+ const payload={...next,rev:version};
+ const fields={asOf:{integerValue:String(version)},payload:{stringValue:JSON.stringify(payload)}};
+ const currentDocument=doc?{updateTime:doc.updateTime}:{exists:false};
+ const result=await request(base.slice(0,-'/users/'.length)+':commit','POST',
+   {writes:[{update:{name,fields},currentDocument},...extra]},bearer);
+ if(result?.writeResults?.length!==1+extra.length)incomplete();
+ return {payload,versions:result.writeResults.slice(1)}
+}
+function rowKey(r){
+ const name=r.merchant.replace(/[^가-힣A-Za-z0-9]/g,'').toLowerCase();
+ return crypto.subtle.digest('SHA-256',encode.encode(r.date+'|'+r.amount+'|'+name))
+  .then(b=>Array.from(new Uint8Array(b),n=>n.toString(16).padStart(2,'0')).join(''))
+}
+const payId=p=>p.key+'|'+p.card;
+function mergeCards(next,old){
+ if(!old||next.month!==old.month||!next.bankChecked)return next;
+ const remaining=new Map(),payments=next.payments.slice();
+ for(const p of payments)remaining.set(payId(p),(remaining.get(payId(p))||0)+1);
+ let retained=next.retained||0;
+ for(const p of old.payments){
+  const k=payId(p),count=remaining.get(k)||0;
+  if(count)remaining.set(k,count-1);else {payments.push(p);retained++}
+ }
+ const totals={[next.month]:payments.reduce((s,p)=>s+p.amount,0)};
+ const balance=next.banksFresh?{}:{accounts:old.accounts,bankChecked:old.bankChecked||old.checked};
+ return checkedSummary({...next,...balance,payments,totals,retained})
+}
+// Only new, validated phone details become ledger records. Raw detail fields never enter the summary.
+async function newCharges(a,next,old,details,rows){
+ if(!details||!next.bankChecked||!next.cardsFresh||!old)return [];
+ const count=new Map(),prior=new Map(),seen=new Map(),adds=[];
+ const inc=(m,k)=>{const n=(m.get(k)||0)+1;m.set(k,n);return n};
+ if(old.month===next.month)for(const p of old.payments)inc(prior,payId(p));
+ for(const r of rows)if(outKind(r.kind)&&r.date.startsWith(next.month))inc(count,await rowKey(r));
+ const ids=new Set(rows.map(r=>r.id)),occurrences=new Map();
+ for(let i=0;i<next.payments.length;i++){
+  const p=next.payments[i],d=details[i],k=payId(p),ordinal=inc(occurrences,p.key);
+  if(inc(seen,k)<=(prior.get(k)||0)||ordinal<=(count.get(p.key)||0))continue;
+  if(!d||d.key!==p.key||!d.id||ids.has(d.id)||typeof d.merchant!=='string'||!d.date?.startsWith(next.month)||d.date>dateK())continue;
+  const source=p.card.includes('신한')?'신한카드':p.card.includes('현대')?'현대카드':'기타';
+  const row=ledgerView({id:d.id,date:d.date,merchant:d.merchant,amount:p.amount,source,kind:'지출',cat:'기타',created:next.asOf});
+  if(!valid(row)||await rowKey(row)!==p.key)continue;
+  const name=decodeURIComponent(new URL(a.uri).pathname.slice(4))+'/'+row.id;
+  const fields={};for(const f of entryKeys)fields[f]=typeof row[f]==='number'?{integerValue:String(row[f])}:{stringValue:row[f]};
+  ids.add(row.id);
+  adds.push({row,write:{update:{name,fields},currentDocument:{exists:false}}})
+ }
+ return adds
+}
+async function exchangeSummary(a,local,g,seq,rows,details){
+ const live=()=>mode==='cloud'&&a===auth&&generation===g&&seq===summaryVersion;
+ const bearer=await token();
+ for(let attempt=0;attempt<2&&live();attempt++){
+  const state=await summaryRead(a,bearer),cloud=state.cloud;
   if(!live())return;
-  if(result?.writeResults?.length!==1)throw Error('unconfirmed');
-  cloud=local
+  if(!local||!a.device||(cloud&&local.asOf<=cloud.asOf))return cloud;
+  const next=mergeCards(local,cloud);
+  if(cloud?.request&&cloud.request.id!==next.reply&&Date.now()-cloud.request.at<120000)next.request=cloud.request;
+  if(!next.reply&&cloud?.reply)next.reply=cloud.reply;
+  const adds=await newCharges(a,next,cloud,details,rows);
+  if(!live())return;
+  try{
+   const result=await summaryCommit(state,next,bearer,adds.map(e=>e.write));
+   if(!live())return;
+   adds.forEach(({row},i)=>rows.push({...row,version:result.versions[i].updateTime}));
+   return result.payload
+  }catch(e){if(e.status!==412||attempt)throw e}
  }
- return cloud
 }
 async function readOverview(rows){
  if(mode!=='cloud'||!auth||session&&!auth.device)return;
  const current=generation,a=auth,seq=++summaryVersion;
- let data=overview,local,notice='';
+ let data=overview,local,details,notice='';
  if(a.device&&session?.overview){
   try{
    const value=session.overview();
-   if(value)local=checkedSummary(JSON.parse(value));
+   if(value){const parsed=JSON.parse(value);local=checkedSummary(parsed);details=parsed.payments}
    if(local&&(!data||local.asOf>data.asOf))data=local
   }catch{notice='기기 요약을 확인하지 못했어요.'}
  }
  try{
-  const cloud=await exchangeSummary(a,local,current,seq);
+  const cloud=await exchangeSummary(a,local,current,seq,rows,details);
   if(cloud&&(!data||cloud.asOf>=data.asOf))data=cloud;
   if(!cloud&&!local)notice='휴대폰에서 보낸 요약이 아직 없어요.'
  }catch(e){
@@ -163,7 +237,7 @@ function chart(book){
 function banks(){
  const list=overview?.accounts||[];
  return '<section class="box bank"><div class="row"><h2>통장 총잔액</h2><small>'+(list.length?list.length+'개 계좌':'')+'</small></div>'+
- (list.length?'<b class="bankTotal">'+won(list.reduce((s,r)=>s+r.amount,0))+'</b>'+list.map(r=>slot(6,r.label,r.amount)).join('')+'<small>비주얼 가계부 · '+txt(overview.checked)+' 확인<br>'+txt(summaryMessage||(overview.web?'비주얼 웹에서 확인한 잔액이에요.':'휴대폰에서 마지막으로 확인한 잔액이에요.'))+'</small>':
+ (list.length?'<b class="bankTotal">'+won(list.reduce((s,r)=>s+r.amount,0))+'</b>'+list.map(r=>slot(6,r.label,r.amount)).join('')+'<small>비주얼 가계부 · '+txt(overview.bankChecked||overview.checked)+' 확인<br>'+txt(summaryMessage||(overview.web?'비주얼 웹에서 확인한 잔액이에요.':'휴대폰에서 마지막으로 확인한 잔액이에요.'))+'</small>':
  '<p class="muted">'+txt(mode==='cloud'?(summaryMessage||'휴대폰에서 확인한 잔액이 아직 없어요.'):mode?'기기 모드에서는 통장 잔액을 불러오지 않아요.':'계정 연결 후 휴대폰에서 확인한 잔액을 볼 수 있어요.')+'</p>')+'</section>'
 }
 function cards(a,detail=false){
@@ -180,7 +254,7 @@ function cards(a,detail=false){
  const heading='<div class="row"><h2>카드별 이용액</h2>'+(groups.length?'<b>'+won(sum)+'</b>':'')+'</div>';
  const body=groups.map(([k,n],i)=>'<button class="cardLine" data-card="'+txt(k)+'"><span class="paymentMark p'+(i%3)+'">'+icon(1,20)+'</span><span>'+txt(k)+'</span><b>'+won(n)+'</b><span aria-hidden="true">›</span></button>').join('');
  const unknown=a.filter(r=>outKind(r.kind)&&!cardOf(r)&&['기타','네이버페이','카카오페이'].includes(r.source)).length;
- const info=(webTotal?'비주얼 웹 카드 이용액 · 대납 포함':'장부에서 카드가 확인된 거래 · 대납 포함')+(snapshot?'<br>비주얼 카드명 확인 '+txt(overview.checked):'')+
+ const info=(webTotal?'비주얼 웹 카드 이용액 · 대납 포함':'장부에서 카드가 확인된 거래 · 대납 포함')+(snapshot?'<br>비주얼 카드명 확인 '+txt((overview.cardChecked??overview.checked)||'대기 중')+(overview.retained?' · 기존 '+overview.retained+'건 보존':''):'')+
  (unknown?'<br>결제 수단 확인 필요 '+unknown+'건':'');
  return '<section class="box cards">'+heading+(body||'<p class="muted">카드가 확인된 거래가 없어요.</p>')+'<small>'+info+'</small>'+
  (gap>0?'<p class="cardGap">비주얼 내역 중 장부와 미연결 '+gap+'건 · '+(webTotal?'카드 합계에만 반영했어요.':'카드 합계에서 제외했어요.')+'</p>':'')+
@@ -423,15 +497,17 @@ function webPanel(bridge,signed){
  $('webPanel').hidden=!available;
  if(!available)return;
  const w=JSON.parse(bridge.webStatus());
- $('webMessage').textContent=(summaryMessage&&overview&&!w.busy?summaryMessage:w.message)||(w.enabled?'웹 자동 확인 켜짐':'캘린더와 별도로 연결해 주세요.');
+ $('webMessage').textContent=(w.message||(overview&&summaryMessage))||(w.enabled?'웹 자동 확인 켜짐':'캘린더와 별도로 연결해 주세요.');
  $('webStart').disabled=w.busy;
  $('webStart').textContent=w.enabled?'웹 다시 연결':'비주얼 웹 연결';
  $('webStop').hidden=!w.enabled;
  if(!w.busy&&w.revision!==webRevision&&!busy&&!$('editor').open){
   webRevision=w.revision;
   const g=generation,rows=records;
+  if(bridge.webRequest){sync();return}
   readOverview(rows).then(()=>{if(g===generation&&records===rows&&!$('editor').open)render()})
  }
+ checkPhoneRequests(bridge,w);
  if(w.enabled&&!w.busy&&!busy&&!document.hidden&&!$('editor').open&&Date.now()-webCheck>=300000){
   webCheck=Date.now();bridge.webRefresh(false)
  }
@@ -439,23 +515,70 @@ function webPanel(bridge,signed){
 $('webStart').onclick=()=>{webCheck=Date.now();window.VisualLink.webRefresh(true)};
 $('webStop').onclick=()=>window.VisualLink.webStop();
 
+let pcWaiting='',pcResult='',phonePoll=0,checkingPhone=false;
+const freshRequest=q=>q&&Date.now()-q.at<120000&&q.at<=Date.now()+30000;
+async function checkPhoneRequests(bridge,w){
+ if(!bridge.webRequest||!w.enabled||w.busy||busy||document.hidden||$('editor').open||!auth?.device||
+    checkingPhone||Date.now()-phonePoll<9500)return;
+ const a=auth,g=generation;
+ checkingPhone=true;phonePoll=Date.now();
+ try{
+  const bearer=await token();
+  if(g!==generation||a!==auth)return;
+  const {cloud}=await summaryRead(a,bearer),q=cloud?.request;
+  if(!freshRequest(q)||q.id===cloud.reply||g!==generation||a!==auth||busy||document.hidden||$('editor').open)return;
+  const current=JSON.parse(bridge.webStatus());
+  if(!current.enabled||current.busy)return;
+  webCheck=Date.now();bridge.webRequest(q.id)
+ }catch{}finally{checkingPhone=false}
+}
 function showPC(){
  const signed=mode==='cloud',seen=signed&&overview?.checked;
- $('pcPanel').hidden=false;$('mobilePanel').hidden=true;
- $('visual').hidden=false;$('visual').classList.toggle('live',!!seen&&!summaryMessage);
+ $('visual').hidden=false;$('mobilePanel').hidden=true;$('pcPanel').hidden=false;
+ $('visual').classList.toggle('live',!!seen&&!summaryMessage);
  $('visualState').textContent=signed?summaryMessage||(seen?'휴대폰 확인 '+seen:'휴대폰 요약 대기 중'):'개인 장부에 연결해 주세요';
  $('vAction').textContent=signed?'관리':'연결';
  $('pcState').textContent=signed?'카드별 이용액 · 통장 잔액':'개인 장부 연결';
- $('pcMessage').textContent=signed?summaryMessage||(seen?'휴대폰에서 확인한 요약을 불러왔어요.':'아직 확인된 요약이 없어요.'):'같은 Firebase 계정으로 로그인하면 휴대폰의 요약을 볼 수 있어요.';
- $('pcChecked').textContent=seen?'비주얼 가계부 · '+seen+' 기준':'';
- $('pcSync').textContent=signed?'지금 동기화':mode?'내 계정':'계정 연결';
+ $('pcMessage').textContent=signed?(pcResult||summaryMessage||(seen?'휴대폰에서 확인한 요약을 불러왔어요.':'아직 확인된 요약이 없어요.')):'같은 Firebase 계정으로 로그인하면 휴대폰의 요약을 볼 수 있어요.';
+ $('pcChecked').textContent=seen?'잔액 '+(overview.bankChecked||seen)+' · 카드 '+((overview.cardChecked??seen)||'대기 중')+(overview.retained?' · 기존 '+overview.retained+'건 보존':''):'';
+ $('pcSync').textContent=pcWaiting?'휴대폰 응답 대기 중…':signed?'지금 동기화':mode?'내 계정':'계정 연결';
+ $('pcSync').disabled=!!pcWaiting;
 }
 $('pcSync').onclick=async()=>{
  if(mode!=='cloud'){$('vSettings').close();settings();return}
- if(busy)return;
- $('pcSync').disabled=true;$('pcMessage').textContent='개인 장부를 확인하고 있어요…';
- try{await sync();showPC();if(!syncTime)$('pcMessage').textContent='동기화 실패 · 인터넷 연결과 로그인을 확인하세요.'}
- finally{$('pcSync').disabled=false}
+ if(busy||pcWaiting)return;
+ const a=auth,g=generation,live=()=>a===auth&&g===generation&&mode==='cloud';
+ let id=uid();pcWaiting=id;pcResult='휴대폰에 새 조회를 요청하고 있어요.';showPC();
+ try{
+  const bearer=await token();
+  if(!live())return;
+  let acknowledged=false;
+  for(let attempt=0;attempt<3;attempt++){
+   const state=await summaryRead(a,bearer);
+   if(!live())return;
+   if(!state.cloud){pcResult='먼저 휴대폰 앱에서 비주얼 웹을 연결해 주세요.';await sync();return}
+   if(freshRequest(state.cloud.request)){id=state.cloud.request.id;pcWaiting=id;break}
+   try{await summaryCommit(state,{...state.cloud,request:{id,at:Date.now()}},bearer);break}
+   catch(e){if(e.status!==412||attempt===2)throw e}
+  }
+  if(!live())return;
+  pcResult='조회 요청을 보냈어요. 휴대폰에서 불양TV 머니를 열어 두세요.';showPC();
+  const until=Date.now()+60000;
+  while(live()&&Date.now()<until){
+   await new Promise(r=>setTimeout(r,2400));
+   if(!live())return;
+   const {cloud}=await summaryRead(a,bearer);
+   if(!live())return;
+   if(cloud?.reply===id){acknowledged=true;break}
+  }
+  if(!live())return;
+  await sync();
+  if(!live())return;
+  pcResult=!acknowledged?'아직 휴대폰 응답이 없어요. 앱을 열고 다시 확인해 주세요.':
+   !syncTime||summaryMessage||overview?.reply!==id?'휴대폰은 응답했지만 PC에서 새 요약을 불러오지 못했어요.':
+   '휴대폰 조회 완료 · '+(overview.banksFresh?'잔액 갱신':'잔액 보류')+' · '+(overview.cardsFresh?'카드 갱신':'카드 보류')
+ }catch(e){if(live())pcResult='동기화 요청을 확인하지 못했어요. 인터넷 연결과 로그인을 확인해 주세요.'}
+ finally{if(live()){pcWaiting='';showPC()}}
 };
 function showVisual(){
  const bridge=window.VisualLink;
@@ -485,7 +608,7 @@ function visualPoll(){
  clearTimeout(visualTimer);
  if(!document.hidden)showVisual();
  if(!window.VisualLink)return;
- visualTimer=setTimeout(visualPoll,$('vSettings').open?1000:12000)
+ visualTimer=setTimeout(visualPoll,$('vSettings').open||window.VisualLink?.webRequest?1000:12000)
 }
 $('visual').onclick=()=>{$('vSettings').showModal();visualPoll()};
 $('vEnable').onclick=()=>{
@@ -495,7 +618,7 @@ $('vEnable').onclick=()=>{
 $('vRefresh').onclick=()=>{window.VisualLink.refresh();$('vReport').textContent='기기에서 확인 중…'};
 $('vDisable').onclick=()=>{window.VisualLink.stop();showVisual()};
 function closeBook(){
- overview=null;matchedCards.clear();cardFilter='';summaryVersion++;summaryMessage='';
+ pcWaiting=pcResult="";phonePoll=webCheck=webRevision=0;overview=null;matchedCards.clear();cardFilter='';summaryVersion++;summaryMessage='';
  $('resumePanel').hidden=true;retryOnResume=false;
  generation++;auth=null;vault=null;salt=null;mode='';records=[];active=null;syncTime='';tab=0;$('login').reset();$('form').reset();$('ident').textContent='';render()
 }

@@ -186,7 +186,7 @@ async function run(){
   assert.match(await web.p.innerText('.cardLine'),/3,100원/);
   assert.match(await web.p.innerText('.item'),/예시카드/);
   assert.equal(await web.p.innerText('.hero strong'),'3,100원');assert.equal(web.fx.writes,0);
-  await web.p.click('#visual');await web.p.click('#pcSync');await web.p.waitForFunction(()=>!busy);await web.p.click('#vSettings .cross');
+  await web.p.click('#visual');await web.p.click('#vSettings .cross');
   assert.equal(web.fx.writes,0);
   const body=t=>JSON.stringify({fields:{...saved.fields,asOf:{integerValue:String(t)}}});
   for(const who of [null,'otherOwner'])for(const method of ['GET','PATCH','DELETE']){
@@ -206,6 +206,42 @@ async function run(){
   assert.equal((await list()).length,1);
   await web.p.click('#connect');await web.p.click('#logout');await web.p.waitForFunction(()=>!busy);
   assert.equal(await web.p.locator('.bankTotal').count(),0)
+ });
+ await test('PC requests one real phone refresh, additive card merge, independent bank, idempotent ledger',async()=>{
+  const day=date(),m=day.slice(0,7),t=Date.now()-30000;
+  const stamp=n=>new Date(n+32400000).toISOString().slice(0,16).replace('T',' ');
+  const pay=(name,n,i)=>({date:day,merchant:name,amount:n,card:'예시카드',id:id(i),
+    key:require('node:crypto').createHash('sha256').update(day+'|'+n+'|'+name).digest('hex')});
+  const x=pay('예시매장',1200,82),y=pay('신규매장',2700,83);
+  const seed={schema:1,web:true,month:m,checked:stamp(t),asOf:t,payments:[x,x],totals:{[m]:2400},accounts:[{label:'샘플은행',amount:999}]};
+  const phone=await client(true,seed),pc=await client();
+  const read=async()=>JSON.parse((await (await api(summary)).json()).fields.payload.stringValue);
+  await pc.p.click('#visual');await pc.p.click('#pcSync');
+  await pc.p.waitForFunction(()=>document.querySelector('#pcMessage').innerText.includes('보냈어요'));
+  const queued=await read();assert.equal(queued.checked,seed.checked);assert.equal(queued.asOf,t);
+  assert(queued.request.id);assert.equal(queued.reply,undefined);assert.equal((await list()).length,0);
+  const update={...seed,asOf:t+1,checked:stamp(t+1),bankChecked:stamp(t+1),cardChecked:stamp(t+1),
+   cardsFresh:true,banksFresh:true,payments:[x,y],accounts:[{label:'샘플은행',amount:5000}],totals:{[m]:3900}};
+  await phone.p.evaluate(async u=>{
+   window.mockOverview=u;window.sent=0;
+   const b={webStatus:()=>JSON.stringify({enabled:true}),webRequest:q=>{sent++;mockOverview.reply=q}};
+   await checkPhoneRequests(b,{enabled:true});await sync()
+  },update);
+  assert.equal(await phone.p.evaluate(()=>sent),1);
+  await pc.p.waitForFunction(()=>!pcWaiting,null,{timeout:12000});
+  assert.match(await pc.p.innerText('#pcMessage'),/조회 완료/);
+  assert.equal(await pc.p.innerText('.bankTotal'),'5,000원');
+  const updated=await read();assert.equal(updated.reply,queued.request.id);
+  assert.equal(updated.totals[m],5100);assert.equal(updated.retained,1);
+  assert(!JSON.stringify(updated).includes('신규매장'));assert.equal((await list()).length,1);
+  assert.equal((await list())[0].fields.amount.integerValue,'2700');
+  await phone.p.evaluate(async()=>{mockOverview.asOf++;mockOverview.accounts[0].amount=6000;
+   mockOverview.cardsFresh=false;mockOverview.reply='';await sync();await sync()});
+  const bankOnly=await read();assert.equal(bankOnly.totals[m],5100);assert.equal(bankOnly.accounts[0].amount,6000);
+  assert.equal((await list()).length,1);
+  await phone.p.evaluate(async()=>{mockOverview.asOf++;mockOverview.banksFresh=false;mockOverview.cardsFresh=true;
+   mockOverview.accounts[0].amount=100;await sync()});
+  assert.equal((await read()).accounts[0].amount,6000);assert.equal((await list()).length,1);
  });
  await test('owner rules, malformed amount and unauthenticated access',async()=>{
   await seed(1);const dest=collection+'/'+id(1);
