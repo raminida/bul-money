@@ -17,6 +17,17 @@ service cloud.firestore {
         && e.source is string && e.source.size() <= 20
         && e.cat is string && e.cat.size() <= 20;
     }
+    match /users/{uid}/summaries/visual {
+      function validSummary() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['asOf','payload'])
+          && d.asOf is int && d.asOf > 0 && d.asOf <= request.time.toMillis() + 300000
+          && d.payload is string && d.payload.size() > 0 && d.payload.size() <= 300000;
+      }
+      allow get: if owner(uid);
+      allow create: if owner(uid) && validSummary();
+      allow update: if owner(uid) && validSummary() && request.resource.data.asOf > resource.data.asOf;
+    }
     match /users/{uid}/entries/{id} {
       allow read: if owner(uid);
       allow create: if owner(uid) && id.matches('[a-f0-9]{32}') && entry();

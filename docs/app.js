@@ -52,18 +52,80 @@ function cardOf(r){
  }
  return r.source.endsWith('카드')?r.source:''
 }
+let summaryMessage='',summaryVersion=0;
+function checkedSummary(input){
+ if(!input||input.schema!==1||typeof input.month!=='string'||typeof input.checked!=='string'||
+    !/^\d{4}-(0[1-9]|1[0-2])$/.test(input.month)||!input.checked.startsWith(input.month+'-')||
+    !/^\d{4}-\d\d-\d\d [0-2]\d:[0-5]\d$/.test(input.checked))throw Error('invalid snapshot');
+ const minute=Date.parse(input.checked.replace(' ','T')+':00+09:00'),stamp=input.asOf??minute;
+ if(!Number.isSafeInteger(minute)||!Number.isSafeInteger(stamp)||stamp<minute||stamp>=minute+60000||stamp>Date.now()+300000)throw Error('time');
+ const validAmount=n=>Number.isSafeInteger(n)&&n>=0&&n<=9999999999999;
+ const label=v=>typeof v==='string'&&/^[가-힣a-zA-Z0-9 ·_-]{1,24}$/.test(v)&&!/\d{3}/.test(v);
+ if(!Array.isArray(input.accounts)||!input.accounts.length||input.accounts.length>30||
+    !Array.isArray(input.payments)||input.payments.length>1800||
+    (!input.payments.length&&input.web!==true))throw Error('size');
+ const names=new Set();
+ const accounts=input.accounts.map(({label:name,amount})=>{
+  if(!label(name)||names.has(name)||!validAmount(amount))throw Error('account');
+  names.add(name);return {label:name,amount}
+ });
+ const payments=input.payments.map(({card,key,amount})=>{
+  if(!label(card)||typeof key!=='string'||!/^[a-f0-9]{64}$/.test(key)||!validAmount(amount)||!amount)throw Error('card');
+  return {card,key,amount}
+ });
+ const total=payments.reduce((n,p)=>n+p.amount,0);
+ if(!validAmount(total)||total!==input.totals?.[input.month])throw Error('total');
+ return {schema:1,asOf:stamp,month:input.month,checked:input.checked,web:input.web===true,
+         accounts,payments,totals:{[input.month]:total}}
+}
+async function exchangeSummary(a,local,g,seq){
+ const path=a.uri.replace(/\/entries$/,'/summaries/visual');
+ if(path===a.uri)throw Error('summary path');
+ const name=decodeURIComponent(new URL(path).pathname.slice(4));
+ const live=()=>mode==='cloud'&&a===auth&&generation===g&&seq===summaryVersion;
+ const bearer=await token();
+ if(!live())return;
+ let doc,cloud;
+ try{doc=await request(path,'GET',null,bearer)}catch(e){if(e.status!==404)throw e}
+ if(!live())return;
+ if(doc){
+  if(doc.name!==name||!doc.updateTime)throw Error('reference');
+  cloud=checkedSummary(JSON.parse(doc.fields.payload.stringValue));
+  if(String(cloud.asOf)!==doc.fields.asOf.integerValue)throw Error('version');
+ }
+ if(local&&a.device&&(!cloud||local.asOf>cloud.asOf)){
+  const fields={asOf:{integerValue:String(local.asOf)},payload:{stringValue:JSON.stringify(local)}};
+  const currentDocument=doc?{updateTime:doc.updateTime}:{exists:false};
+  const result=await request(base.slice(0,-'/users/'.length)+':commit','POST',
+    {writes:[{update:{name,fields},currentDocument}]},bearer);
+  if(!live())return;
+  if(result?.writeResults?.length!==1)throw Error('unconfirmed');
+  cloud=local
+ }
+ return cloud
+}
 async function readOverview(rows){
- if(mode!=='cloud'||!session?.overview||!auth?.device)return;
+ if(mode!=='cloud'||!auth||session&&!auth.device)return;
+ const current=generation,a=auth,seq=++summaryVersion;
+ let data=overview,local,notice='';
+ if(a.device&&session?.overview){
+  try{
+   const value=session.overview();
+   if(value)local=checkedSummary(JSON.parse(value));
+   if(local&&(!data||local.asOf>data.asOf))data=local
+  }catch{notice='기기 요약을 확인하지 못했어요.'}
+ }
  try{
-  const current=generation;
-  const data=JSON.parse(session.overview()||'null');
-  if(!data)return;
-  const good=n=>Number.isSafeInteger(n)&&n>=0&&n<=9999999999999;
-  const label=v=>typeof v==='string'&&/^[가-힣a-zA-Z0-9 ·_-]{1,24}$/.test(v);
-  if(data.schema!==1||!/^\d{4}-\d\d$/.test(data.month)||!/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(data.checked)||
-   !data.accounts?.length||!data.accounts.every(a=>label(a.label)&&good(a.amount))||
-   !Array.isArray(data.payments)||(!data.payments.length&&!data.web)||!data.payments.every(a=>label(a.card)&&/^[a-f0-9]{64}$/.test(a.key)&&good(a.amount))||
-   !Object.values(data.totals).every(good)||data.payments.reduce((n,a)=>n+a.amount,0)!==data.totals[data.month])return;
+  const cloud=await exchangeSummary(a,local,current,seq);
+  if(cloud&&(!data||cloud.asOf>=data.asOf))data=cloud;
+  if(!cloud&&!local)notice='휴대폰에서 보낸 요약이 아직 없어요.'
+ }catch(e){
+  notice=e.status===403?'요약 접근 권한을 확인해 주세요.':e.status===412?'더 최근 요약이 있어요. 다시 동기화해 주세요.':'요약 갱신 실패 · 마지막 확인 금액을 유지해요.'
+ }
+ if(current!==generation||auth!==a||seq!==summaryVersion)return;
+ summaryMessage=notice;
+ if(!data)return;
+ try{
   const byKey=new Map(),result=new Map();
   for(const p of data.payments){
    const v=byKey.get(p.key)||{card:p.card,left:0};
@@ -80,7 +142,7 @@ async function readOverview(rows){
    const pay=byKey.get(keys[i]);
    if(pay?.card&&pay.left>0){pay.left--;result.set(r.id,{card:pay.card,amount:r.amount,date:r.date,merchant:r.merchant})}
   });
-  if(mode==='cloud'&&auth?.device&&current===generation){overview=data;matchedCards=result;}
+  if(mode==='cloud'&&auth===a&&current===generation&&seq===summaryVersion){overview=data;matchedCards=result;}
  }catch{ /* Missing private reference must never prevent opening the ledger. */ }
 }
 function items(a){return a.map(r=>{
@@ -101,8 +163,8 @@ function chart(book){
 function banks(){
  const list=overview?.accounts||[];
  return '<section class="box bank"><div class="row"><h2>통장 총잔액</h2><small>'+(list.length?list.length+'개 계좌':'')+'</small></div>'+
- (list.length?'<b class="bankTotal">'+won(list.reduce((s,r)=>s+r.amount,0))+'</b>'+list.map(r=>slot(6,r.label,r.amount)).join('')+'<small>비주얼 가계부 · '+txt(overview.checked)+' 확인<br>'+(overview.web?'웹에서 마지막으로 확인한 잔액이에요.':'웹 연결 시 앱에서 자동으로 확인해요.')+'</small>':
- '<p class="muted">잔액 미확인 · 계좌 잔액은 거래 합계로 추정하지 않아요.</p>')+'</section>'
+ (list.length?'<b class="bankTotal">'+won(list.reduce((s,r)=>s+r.amount,0))+'</b>'+list.map(r=>slot(6,r.label,r.amount)).join('')+'<small>비주얼 가계부 · '+txt(overview.checked)+' 확인<br>'+txt(summaryMessage||(overview.web?'비주얼 웹에서 확인한 잔액이에요.':'휴대폰에서 마지막으로 확인한 잔액이에요.'))+'</small>':
+ '<p class="muted">'+txt(mode==='cloud'?(summaryMessage||'휴대폰에서 확인한 잔액이 아직 없어요.'):mode?'기기 모드에서는 통장 잔액을 불러오지 않아요.':'계정 연결 후 휴대폰에서 확인한 잔액을 볼 수 있어요.')+'</p>')+'</section>'
 }
 function cards(a,detail=false){
  const snapshot=month===overview?.month;
@@ -139,6 +201,7 @@ function render(){
  if(!mode)report('아직 연결된 장부가 없습니다. 계정 연결에서 기록 방법을 선택하세요.');
  else if(mode==='local')report('이 기기에만 저장 중 · 다른 기기에서는 보이지 않아요.');
  else if(syncTime)report('최근 동기화 '+syncTime+' · 불양TV 개인 장부');
+ if(!window.VisualLink)showPC();
  const box=$('content');
  if(tab===0)box.innerHTML='<div class="grid">'+hero+banks()+cards(a)+'<section class="box"><div class="row"><h2>최근 거래</h2><button class="link" data-page="1">모두 보기 ›</button></div>'+items(a.slice(0,5))+'</section></div>';
  if(tab===1){
@@ -360,7 +423,7 @@ function webPanel(bridge,signed){
  $('webPanel').hidden=!available;
  if(!available)return;
  const w=JSON.parse(bridge.webStatus());
- $('webMessage').textContent=w.message||(w.enabled?'웹 자동 확인 켜짐':'캘린더와 별도로 연결해 주세요.');
+ $('webMessage').textContent=(summaryMessage&&overview&&!w.busy?summaryMessage:w.message)||(w.enabled?'웹 자동 확인 켜짐':'캘린더와 별도로 연결해 주세요.');
  $('webStart').disabled=w.busy;
  $('webStart').textContent=w.enabled?'웹 다시 연결':'비주얼 웹 연결';
  $('webStop').hidden=!w.enabled;
@@ -376,9 +439,27 @@ function webPanel(bridge,signed){
 $('webStart').onclick=()=>{webCheck=Date.now();window.VisualLink.webRefresh(true)};
 $('webStop').onclick=()=>window.VisualLink.webStop();
 
+function showPC(){
+ const signed=mode==='cloud',seen=signed&&overview?.checked;
+ $('pcPanel').hidden=false;$('mobilePanel').hidden=true;
+ $('visual').hidden=false;$('visual').classList.toggle('live',!!seen&&!summaryMessage);
+ $('visualState').textContent=signed?summaryMessage||(seen?'휴대폰 확인 '+seen:'휴대폰 요약 대기 중'):'개인 장부에 연결해 주세요';
+ $('vAction').textContent=signed?'관리':'연결';
+ $('pcState').textContent=signed?'카드별 이용액 · 통장 잔액':'개인 장부 연결';
+ $('pcMessage').textContent=signed?summaryMessage||(seen?'휴대폰에서 확인한 요약을 불러왔어요.':'아직 확인된 요약이 없어요.'):'같은 Firebase 계정으로 로그인하면 휴대폰의 요약을 볼 수 있어요.';
+ $('pcChecked').textContent=seen?'비주얼 가계부 · '+seen+' 기준':'';
+ $('pcSync').textContent=signed?'지금 동기화':mode?'내 계정':'계정 연결';
+}
+$('pcSync').onclick=async()=>{
+ if(mode!=='cloud'){$('vSettings').close();settings();return}
+ if(busy)return;
+ $('pcSync').disabled=true;$('pcMessage').textContent='개인 장부를 확인하고 있어요…';
+ try{await sync();showPC();if(!syncTime)$('pcMessage').textContent='동기화 실패 · 인터넷 연결과 로그인을 확인하세요.'}
+ finally{$('pcSync').disabled=false}
+};
 function showVisual(){
  const bridge=window.VisualLink;
- if(!bridge)return;
+ if(!bridge){showPC();return}
  const v=JSON.parse(bridge.status()),signed=mode==='cloud';
  webPanel(bridge,signed);
  $('visual').hidden=false;
@@ -403,6 +484,7 @@ let visualTimer;
 function visualPoll(){
  clearTimeout(visualTimer);
  if(!document.hidden)showVisual();
+ if(!window.VisualLink)return;
  visualTimer=setTimeout(visualPoll,$('vSettings').open?1000:12000)
 }
 $('visual').onclick=()=>{$('vSettings').showModal();visualPoll()};
@@ -413,7 +495,7 @@ $('vEnable').onclick=()=>{
 $('vRefresh').onclick=()=>{window.VisualLink.refresh();$('vReport').textContent='기기에서 확인 중…'};
 $('vDisable').onclick=()=>{window.VisualLink.stop();showVisual()};
 function closeBook(){
- overview=null;matchedCards.clear();cardFilter='';
+ overview=null;matchedCards.clear();cardFilter='';summaryVersion++;summaryMessage='';
  $('resumePanel').hidden=true;retryOnResume=false;
  generation++;auth=null;vault=null;salt=null;mode='';records=[];active=null;syncTime='';tab=0;$('login').reset();$('form').reset();$('ident').textContent='';render()
 }
@@ -678,5 +760,9 @@ window.reviewSharedText=data=>{
 };
 render();
 if(window.VisualLink)visualPoll();
+else setInterval(()=>{
+ if(document.hidden||busy||mode!=='cloud'||document.querySelector('dialog[open]')||tab===1)return;
+ sync()
+},300000);
 if(session){$('rememberNote').hidden=false;restoreBook()}
 else if(browserVault){$('browserRemember').hidden=false;restoreBrowser()}

@@ -18,8 +18,10 @@ const {chromium}=require("playwright"),path=require("path"),assert=require("asse
  for(let [kind,amount,m] of [['수입','100000','채널 수입 예시'],['대납','7000','코트 예약'],['정산 입금','5000','코트 정산'],['지출','9000','카페'],['카드대금','9000','카드 출금'],['이체','10000','내 계좌'],['환불','1000','취소']]){
  await click('#create');await page.fill('#amount',amount);await page.fill('#merchant',m);await page.selectOption('#kind',kind);await click('#submit');
  }
- assert.equal(await page.textContent('.hero strong'),'92,000원');assert(!await page.evaluate(()=>localStorage.getItem('bul-money.v1').includes('카페')));
+ assert.equal(await page.textContent('.hero strong'),'8,000원');assert(!await page.evaluate(()=>localStorage.getItem('bul-money.v1').includes('카페')));
+ await click('nav [data-page="2"]');
  assert.equal(await page.locator('.slot b').first().textContent(),'2,000원');
+ await click('nav [data-page="0"]');
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
  await page.screenshot({path:path.join(process.env.TEMP||'/tmp','bul-check-'+width+'.png')});
  await click('nav [data-page="1"]');
@@ -27,9 +29,23 @@ const {chromium}=require("playwright"),path=require("path"),assert=require("asse
  await click('.item:first-child');await click('#remove');await click('#yes');
  assert.equal(await page.locator('.item').count(),6);
  await page.reload();await click('#connect');await click('summary');await page.fill('#devicePass','local-test-sample');await click('#device');await page.locator('#settings').waitFor({state:'hidden'});
- assert.equal(await page.textContent('.hero strong'),'91,000원');
- await page.evaluate(()=>window.onReviewedAlert('신한카드','지출',9000,'2026-12-03'));
- assert.equal(await page.inputValue('#amount'),'9000');
+ assert.equal(await page.textContent('.hero strong'),'9,000원');
+ const sample='[신한카드] 승인 2025.12.03 14:00 9,000원 가상가맹점 누적 100,000원';
+ const share=async s=>page.evaluate(b=>window.reviewSharedText(b),Buffer.from(s).toString('base64'));
+ assert(await share(sample));
+ assert.equal(await page.inputValue('#amount'),'9000');assert.equal(await page.inputValue('#source'),'신한카드');
+ assert.equal(await page.inputValue('#date'),'2025-12-03');assert.equal(await page.inputValue('#merchant'),'');
+ assert.equal(await share('토스 8,000원 출금'),false);await click('#editor .cross');
+ await click('#openImport');await page.fill('#snippet','인증번호 123456 출금 100원');await click('#parse');
+ assert.equal(await page.inputValue('#snippet'),'');assert(await page.isVisible('#importError'));
+ await page.fill('#snippet','토스뱅크 입금 15,000원 잔액 89,000원');await click('#parse');
+ assert.equal(await page.inputValue('#amount'),'15000');assert.equal(await page.inputValue('#source'),'토스뱅크');
+ assert.equal(await page.inputValue('#kind'),'');await click('#editor .cross');
+ await click('#openImport');await page.fill('#snippet','카카오페이 2,500원 결제취소');await click('#parse');
+ assert.equal(await page.inputValue('#kind'),'환불');assert.equal(await page.inputValue('#source'),'카카오페이');
+ await page.fill('#merchant','시범거래');await click('#submit');await page.waitForSelector('#editor',{state:'hidden'});
+ await click('nav [data-page="1"]');assert.equal(await page.locator('.item').count(),7);
+ await click('#openImport');await page.screenshot({path:path.join(process.env.TEMP||'/tmp','bul-paste-'+width+'.png')});
  assert.deepStrictEqual(errors,[]);
  console.log(width,'passed')
  }
