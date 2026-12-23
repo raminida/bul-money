@@ -42,13 +42,13 @@ function displayCat(r){
  if(r.cat!=='기타')return r.cat;
  if(/OPEN\s*AI|CHATGPT/i.test(r.merchant))return '제작비';
  if(/MICROSOFT|ONEDRIVE/i.test(r.merchant))return '구독';
- if(/코리아세븐|세븐일레븐/.test(r.merchant))return '편의점';
+ if(/코리아세븐|세븐일레븐|지에스25|GS25/i.test(r.merchant))return '편의점';
  return '기타'
 }
 function cardOf(r){
  const hit=matchedCards.get(r.id);
  if(hit&&hit.date===r.date&&hit.amount===r.amount&&hit.merchant===r.merchant&&outKind(r.kind)){
-  if(!r.source.endsWith('카드')||hit.card===r.source||(r.source==='현대카드'&&hit.card.startsWith('현대')))return hit.card
+  if(!r.source.endsWith('카드')||hit.card===r.source||(r.source==='신한카드'&&/^신한카드 [1-9]$/.test(hit.card))||(r.source==='현대카드'&&hit.card.startsWith('현대')))return hit.card
  }
  return r.source.endsWith('카드')?r.source:''
 }
@@ -78,6 +78,12 @@ function checkedSummary(input){
  const tag=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v)?v:'';
  const checkedTime=v=>typeof v==='string'&&/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(v)&&Number.isFinite(Date.parse(v.replace(' ','T')+':00+09:00'))?v:input.checked;
  const extra={};
+ if(input.clubExcluded===true)extra.clubExcluded=true;
+ if(input.bankSeen!==undefined){
+  if(!Array.isArray(input.bankSeen)||input.bankSeen.length>1800||
+     input.bankSeen.some(v=>typeof v!=='string'||!/^[a-f0-9]{32}[bior]$/.test(v)))throw Error('bank references');
+  extra.bankSeen=[...new Set(input.bankSeen)]
+ }
  if(input.bankChecked||input.cardChecked){
   extra.bankChecked=checkedTime(input.bankChecked);
   extra.cardChecked=input.cardChecked===''?'':checkedTime(input.cardChecked);
@@ -133,7 +139,7 @@ function mergeCards(next,old){
   if(count)remaining.set(k,count-1);else {payments.push(p);retained++}
  }
  const totals={[next.month]:payments.reduce((s,p)=>s+p.amount,0)};
- const balance=next.banksFresh?{}:{accounts:old.accounts,bankChecked:old.bankChecked||old.checked};
+ const balance=next.banksFresh?{}:{accounts:old.accounts,clubExcluded:old.clubExcluded,bankChecked:old.bankChecked||old.checked};
  return checkedSummary({...next,...balance,payments,totals,retained})
 }
 // Only new, validated phone details become ledger records. Raw detail fields never enter the summary.
@@ -158,7 +164,32 @@ async function newCharges(a,next,old,details,rows){
  }
  return adds
 }
-async function exchangeSummary(a,local,g,seq,rows,details){
+const groupLabels={i:'모임통장 · 입금',o:'모임통장 · 출금',r:'모임통장 · 회원 환불'};
+const groupCode=r=>r.kind==='이체'&&Object.keys(groupLabels).find(k=>groupLabels[k]===r.merchant);
+// One stable daily ID across the phone's calendar and the web reader.
+// Only opaque references travel in the summary. A removed or edited row stays that way.
+function addMovements(a,next,old,movements,rows,adds){
+ const seen=new Map((old?.month===next.month?old.bankSeen||[]:[]).map(v=>[v.slice(0,32),v[32]]));
+ if(next.web&&next.banksFresh&&Array.isArray(movements)){
+  const ids=new Set([...rows,...adds.map(x=>x.row)].map(r=>r.id));
+  for(const d of movements){
+   if(!d||typeof d.date!=='string'||!d.date.startsWith(next.month+'-')||d.date>dateK())continue;
+   const {id,date,amount,merchant,source,kind,cat}=d;
+   const row={id,date,amount,merchant,source,kind,cat,created:next.asOf};
+   if(typeof id!=='string'||!valid(row)||!['신한은행','토스뱅크','기타'].includes(source)||seen.has(id))continue;
+   const code=groupCode(row)||'b';
+   if(code!=='b'&&!next.clubExcluded)continue;
+   if(seen.size>=1800||adds.length>=450)break;
+   seen.set(id,code);
+   if(ids.has(id))continue;
+   const name=decodeURIComponent(new URL(a.uri).pathname.slice(4))+'/'+id;
+   const fields={};for(const f of entryKeys)fields[f]=typeof row[f]==='number'?{integerValue:String(row[f])}:{stringValue:row[f]};
+   ids.add(id);adds.push({row,write:{update:{name,fields},currentDocument:{exists:false}}})
+  }
+ }
+ if(seen.size)next.bankSeen=[...seen].map(([id,code])=>id+code)
+}
+async function exchangeSummary(a,local,g,seq,rows,details,movements){
  const live=()=>mode==='cloud'&&a===auth&&generation===g&&seq===summaryVersion;
  const bearer=await token();
  for(let attempt=0;attempt<2&&live();attempt++){
@@ -169,6 +200,7 @@ async function exchangeSummary(a,local,g,seq,rows,details){
   if(cloud?.request&&cloud.request.id!==next.reply&&Date.now()-cloud.request.at<120000)next.request=cloud.request;
   if(!next.reply&&cloud?.reply)next.reply=cloud.reply;
   const adds=await newCharges(a,next,cloud,details,rows);
+  addMovements(a,next,cloud,movements,rows,adds);
   if(!live())return;
   try{
    const result=await summaryCommit(state,next,bearer,adds.map(e=>e.write));
@@ -181,16 +213,16 @@ async function exchangeSummary(a,local,g,seq,rows,details){
 async function readOverview(rows){
  if(mode!=='cloud'||!auth||session&&!auth.device)return;
  const current=generation,a=auth,seq=++summaryVersion;
- let data=overview,local,details,notice='';
+ let data=overview,local,details,movements,notice='';
  if(a.device&&session?.overview){
   try{
    const value=session.overview();
-   if(value){const parsed=JSON.parse(value);local=checkedSummary(parsed);details=parsed.payments}
+   if(value){const parsed=JSON.parse(value);local=checkedSummary(parsed);details=parsed.payments;movements=parsed.movements}
    if(local&&(!data||local.asOf>data.asOf))data=local
   }catch{notice='기기 요약을 확인하지 못했어요.'}
  }
  try{
-  const cloud=await exchangeSummary(a,local,current,seq,rows,details);
+  const cloud=await exchangeSummary(a,local,current,seq,rows,details,movements);
   if(cloud&&(!data||cloud.asOf>=data.asOf))data=cloud;
   if(!cloud&&!local)notice='휴대폰에서 보낸 요약이 아직 없어요.'
  }catch(e){
@@ -237,7 +269,7 @@ function chart(book){
 function banks(){
  const list=overview?.accounts||[];
  return '<section class="box bank"><div class="row"><h2>통장 총잔액</h2><small>'+(list.length?list.length+'개 계좌':'')+'</small></div>'+
- (list.length?'<b class="bankTotal">'+won(list.reduce((s,r)=>s+r.amount,0))+'</b>'+list.map(r=>slot(6,r.label,r.amount)).join('')+'<small>비주얼 가계부 · '+txt(overview.bankChecked||overview.checked)+' 확인<br>'+txt(summaryMessage||(overview.web?'비주얼 웹에서 확인한 잔액이에요.':'휴대폰에서 마지막으로 확인한 잔액이에요.'))+'</small>':
+ (list.length?'<b class="bankTotal">'+won(list.reduce((s,r)=>s+r.amount,0))+'</b>'+list.map(r=>slot(6,r.label,r.amount)).join('')+'<small>비주얼 가계부 · '+txt(overview.bankChecked||overview.checked)+' 확인<br>'+(overview.clubExcluded?'모임통장 잔액 제외<br>':'')+txt(summaryMessage||(overview.web?'비주얼 웹에서 확인한 잔액이에요.':'휴대폰에서 마지막으로 확인한 잔액이에요.'))+'</small>':
  '<p class="muted">'+txt(mode==='cloud'?(summaryMessage||'휴대폰에서 확인한 잔액이 아직 없어요.'):mode?'기기 모드에서는 통장 잔액을 불러오지 않아요.':'계정 연결 후 휴대폰에서 확인한 잔액을 볼 수 있어요.')+'</p>')+'</section>'
 }
 function cards(a,detail=false){
@@ -265,7 +297,11 @@ function render(){
  $('connect').className=mode==='cloud'?'live':'';
  $('connect').querySelector('span').textContent=mode==='cloud'?'내 계정':mode?'기기 모드':'계정 연결';
  $('month').textContent=month.slice(0,4)+'년 '+Number(month.slice(5))+'월';
- const book=records.map(ledgerView);
+ const clubIds=new Map((overview?.bankSeen||[]).filter(k=>groupLabels[k[32]]).map(k=>[k.slice(0,32),groupLabels[k[32]]]));
+ const viewed=records.map(r=>clubIds.has(r.id)?{...r,kind:'이체',cat:'이체',merchant:clubIds.get(r.id),source:'기타'}:ledgerView(r));
+ const grouped=viewed.filter(r=>groupCode(r)&&r.date.startsWith(month)).sort((x,y)=>y.date.localeCompare(x.date));
+ if(filter==='모임통장'&&!grouped.length)filter='전체';
+ const book=viewed.filter(r=>!groupCode(r));
  const a=book.filter(r=>r.date.startsWith(month)).sort((x,y)=>y.date.localeCompare(x.date)||y.created-x.created);
  const income=total(a,'수입'),spend=monthValue(month,book)??0,all=book.filter(r=>r.date.slice(0,7)<=month);
  const previous=monthValue(move(-1),book),delta=spend-previous;
@@ -279,8 +315,14 @@ function render(){
  const box=$('content');
  if(tab===0)box.innerHTML='<div class="grid">'+hero+banks()+cards(a)+'<section class="box"><div class="row"><h2>최근 거래</h2><button class="link" data-page="1">모두 보기 ›</button></div>'+items(a.slice(0,5))+'</section></div>';
  if(tab===1){
- box.innerHTML='<section class="box tall"><div class="row"><h2>거래 내역</h2><small>'+a.length+'건</small></div><input class="search" id="search" type="search" placeholder="내용, 카드, 분류 검색"><div class="segment">'+['전체',...types].map(s=>'<button data-filter="'+s+'" class="'+(s===filter?'on':'')+'">'+s+'</button>').join('')+'</div><div id="entries"></div></section>';
- const show=()=>{$('entries').innerHTML=items(a.filter(r=>(filter==='전체'||filter===r.kind)&&[r.merchant,r.source,r.cat,cardOf(r),displayCat(r)].some(f=>f.toLowerCase().includes($('search').value.trim().toLowerCase()))))};
+ box.innerHTML='<section class="box tall"><div class="row"><h2>거래 내역</h2><small>'+(filter==='모임통장'?grouped.length:a.length)+'건</small></div><input class="search" id="search" type="search" placeholder="내용, 카드, 분류 검색"><div class="segment">'+['전체',...(grouped.length?['모임통장']:[]),...types].map(s=>'<button data-filter="'+s+'" class="'+(s===filter?'on':'')+'">'+s+'</button>').join('')+'</div><div id="entries"></div></section>';
+ const show=()=>{
+  const group=filter==='모임통장',query=$('search').value.trim().toLowerCase();
+  const matches=(group?grouped:a).filter(r=>(group||filter==='전체'||filter===r.kind)&&[r.merchant,r.source,r.cat,cardOf(r),displayCat(r)].some(f=>f.toLowerCase().includes(query)));
+  box.querySelector('h2+small').textContent=matches.length+'건';
+  $('entries').innerHTML=(group?'<p class="muted">개인 수입·지출과 잔액에서 제외한 모임 거래예요.</p>':filter==='이체'?'<p class="muted">용도가 확인되지 않은 계좌 입출금은 수입·지출에 포함하지 않아요.</p>':'')+items(matches);
+  if(group)for(const e of $('entries').querySelectorAll('[data-edit]')){e.removeAttribute('data-edit');e.disabled=true}
+ };
  $('search').oninput=show;show()
  }
  if(tab===2){

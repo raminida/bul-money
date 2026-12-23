@@ -48,7 +48,10 @@ async function list(){
  const data=await r.json();assert(!data.nextPageToken);return data.documents||[]
 }
 async function clean(){
- for(const doc of await list())assert.equal((await api('/v1/'+doc.name,'DELETE')).status,200)
+ // Reset both collections. The summary also carries synthetic row references.
+ assert(/^http:\/\/127\.0\.0\.1:\d+$/.test(endpoint)&&project==='demo-bul-synthetic');
+ const res=await fetch(endpoint+'/emulator'+db,{method:'DELETE',redirect:'error'});
+ assert.equal(res.status,200)
 }
 const date=()=>new Date(Date.now()+9*3600000).toISOString().slice(0,10);
 function fake(i){
@@ -242,6 +245,36 @@ async function run(){
   await phone.p.evaluate(async()=>{mockOverview.asOf++;mockOverview.banksFresh=false;mockOverview.cardsFresh=true;
    mockOverview.accounts[0].amount=100;await sync()});
   assert.equal((await read()).accounts[0].amount,6000);assert.equal((await list()).length,1);
+ });
+ await test('separate cards, group refund, transfer and bank income survive replay and offline retry',async()=>{
+  const day=date(),m=day.slice(0,7),t=Date.now()-20000;
+  const checked=new Date(t+32400000).toISOString().slice(0,16).replace('T',' ');
+  const movement=(n,merchant,kind='이체')=>({date:day,amount:n*10,merchant,kind,cat:kind==='수입'?'유튜브':kind,source:'기타',id:id(n)});
+  const club=movement(41,'모임통장 · 회원 환불'),incoming=movement(42,'예시영상','수입'),transfer=movement(43,'출금 · 예시');
+  const seed={schema:1,web:true,month:m,checked,asOf:t,payments:[],totals:{[m]:0},accounts:[{label:'샘플은행',amount:7500}]};
+  const phone=await client(true,seed);
+  const payments=[1,2].map(n=>({date:day,merchant:'예시'+n,amount:n*100,card:n===1?'신한카드':'신한카드 2',id:id(n),
+    key:require('node:crypto').createHash('sha256').update(day+'|'+n*100+'|예시'+n).digest('hex')}));
+  const update={...seed,asOf:t+1,bankChecked:checked,cardChecked:checked,clubExcluded:true,banksFresh:true,cardsFresh:true,
+   payments,totals:{[m]:300},movements:[club,incoming,transfer,club,{...incoming,id:id(44),amount:-55}]};
+  await phone.p.evaluate(u=>window.mockOverview=u,update);
+  phone.fx.summaryOffline=true;await refresh(phone);assert.equal((await list()).length,0);
+  phone.fx.summaryOffline=false;await refresh(phone);
+  await phone.p.evaluate(()=>{mockOverview.asOf++});await refresh(phone);
+  assert.equal((await list()).length,5);
+  const data=JSON.parse((await (await api(summary)).json()).fields.payload.stringValue);
+  assert.equal(data.bankSeen.length,3);assert(!JSON.stringify(data).includes('예시영상'));
+  const pc=await client();
+  assert.equal(await pc.p.innerText('.bankTotal'),'7,500원');
+  assert.equal(await pc.p.innerText('.hero strong'),'300원');
+  assert.equal(await pc.p.innerText('.hero .lime'),'420원');
+  assert(!await pc.p.locator('#content').innerText().then(x=>x.includes('회원 환불')));
+  await pc.p.evaluate(()=>nav(1));
+  await pc.p.click('[data-filter="이체"]');assert.equal(await pc.p.locator('#entries .item').count(),1);
+  await pc.p.click('[data-filter="모임통장"]');assert.match(await pc.p.innerText('#entries'),/회원 환불/);
+  await pc.p.click('[data-filter="지출"]');assert.match(await pc.p.innerText('#entries'),/신한카드 2/);
+  await api(collection+'/'+transfer.id,'DELETE');
+  await phone.p.evaluate(()=>{mockOverview.asOf++});await refresh(phone);assert.equal((await list()).length,4)
  });
  await test('owner rules, malformed amount and unauthenticated access',async()=>{
   await seed(1);const dest=collection+'/'+id(1);
