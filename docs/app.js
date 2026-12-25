@@ -8,6 +8,16 @@ const labels=['한눈에','거래 내역','카드·정산','월간 분석'];
 const types=['지출','수입','이체','카드대금','대납','정산 입금','환불','저축','가족 자금','대납 환불'];
 const methods=['신한카드','신한은행','토스뱅크','현대카드','카카오페이','네이버페이','현금','기타'];
 const cats={'수입':['유튜브','협찬','배당','이자','기타 수입'],'지출':['식비','쇼핑','생활','교통','주거','교육','보험','테니스','제작비','구독','기타'],'대납':['클럽 A','클럽 B','가족','기타 대납']};
+const bankNames=['신한은행','토스뱅크'];
+const isBank=source=>bankNames.includes(source);
+const bankExpenses=['아파트 월세','사무실 월세','지역화폐 충전','네이버페이 충전','당근페이 충전','토스페이 충전'];
+cats['지출'].splice(-1,0,...bankExpenses);
+cats['이체']=['이체','본인 계좌 이동','코트 환불','충전금 사용','기타 이체'];
+const bankPresets=[
+ ['이체','본인 계좌 이동'],...bankExpenses.map(c=>['지출',c]),
+ ['대납','기타 대납'],['대납 환불','기타 대납'],['이체','코트 환불'],['이체','충전금 사용'],['정산 입금','기타 대납']
+];
+const pendingBank=r=>isBank(r.source)&&r.kind==='이체'&&r.cat==='이체';
 cats['환불']=cats['지출'];cats['정산 입금']=cats['대납'];cats['대납 환불']=cats['대납'];
 const opts=list=>list.map(s=>'<option>'+txt(s)+'</option>').join('');
 const paths=['M3 11 12 3l9 8v10h-6v-7H9v7H3z','M5 3h14v18l-4-2-3 2-3-2-4 2zM8 8h8M8 12h6','M3 8h17l-4-4M21 16H4l4 4','M4 20V10m8 10V4m8 16V7','M12 4v16M5 13l7 7 7-7','M12 20V4M5 11l7-7 7 7','M4 4h16v16H4zM4 9h16M9 4v16','M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20M12 6v6l4 2'];
@@ -20,6 +30,8 @@ const outKind=k=>k==='지출'||k==='대납';
 const expense=a=>total(a,'지출')-total(a,'환불');
 // Apply owner rules to the view without changing stored fields, versions or identity.
 function ledgerView(r){
+ // Bank entries are classified at import. Saved decisions take precedence over name hints.
+ if(isBank(r.source))return r;
  const text=r.merchant.replace(/[\s·\-()]/g,'');
  const court=/코트예약|코트대납|코트비환불/.test(text);
  if(court&&['수입','환불','지출'].includes(r.kind))
@@ -33,11 +45,12 @@ function ledgerView(r){
 const owing=a=>total(a,'대납')-total(a,'정산 입금')-total(a,'대납 환불');
 function valid(r){return /^[a-f0-9]{32}$/.test(r.id)&&types.includes(r.kind)&&Number.isSafeInteger(r.amount)&&r.amount>=1&&r.amount<=999999999999&&methods.includes(r.source)&&typeof r.merchant==='string'&&r.merchant.length<=48&&r.merchant.trim().length&&/^\d{4}-\d{2}-\d{2}$/.test(r.date)&&!isNaN(Date.parse(r.date))&&new Date(r.date).toISOString().startsWith(r.date)&&(cats[r.kind]||[r.kind]).includes(r.cat)&&Number.isSafeInteger(r.created)}
 function move(n){const d=new Date(month+'-01T00:00:00Z');d.setUTCMonth(d.getUTCMonth()+n);return d.toISOString().slice(0,7)}
-function nav(t){tab=t;cardFilter='';filter='전체';render();window.scrollTo(0,0)}
+function nav(t){bankFilter='';tab=t;cardFilter='';filter='전체';render();window.scrollTo(0,0)}
 function slot(i,label,amount){return '<div class="slot"><div class="label">'+icon(i)+txt(label)+'</div><b>'+won(amount)+'</b></div>'}
 function empty(msg,desc){return '<div class="empty">'+icon(1,36)+'<b>'+msg+'</b><small>'+desc+'</small></div>'}
-let overview=null,matchedCards=new Map(),cardFilter='';
+let overview=null,matchedCards=new Map(),cardFilter='',bankFilter='';
 function displayCat(r){
+ if(pendingBank(r))return '미분류';
  if(r.kind==='대납'||r.kind==='대납 환불')return '대납';
  if(r.cat!=='기타')return r.cat;
  if(/OPEN\s*AI|CHATGPT/i.test(r.merchant))return '제작비';
@@ -46,6 +59,7 @@ function displayCat(r){
  return '기타'
 }
 function cardOf(r){
+ if(isBank(r.source))return '';
  const hit=matchedCards.get(r.id);
  if(hit&&hit.date===r.date&&hit.amount===r.amount&&hit.merchant===r.merchant&&outKind(r.kind)){
   if(!r.source.endsWith('카드')||hit.card===r.source||(r.source==='신한카드'&&/^신한카드 [1-9]$/.test(hit.card))||(r.source==='현대카드'&&hit.card.startsWith('현대')))return hit.card
@@ -148,7 +162,7 @@ async function newCharges(a,next,old,details,rows){
  const count=new Map(),prior=new Map(),seen=new Map(),adds=[];
  const inc=(m,k)=>{const n=(m.get(k)||0)+1;m.set(k,n);return n};
  if(old.month===next.month)for(const p of old.payments)inc(prior,payId(p));
- for(const r of rows)if(outKind(r.kind)&&r.date.startsWith(next.month))inc(count,await rowKey(r));
+ for(const r of rows)if(!isBank(r.source)&&outKind(r.kind)&&r.date.startsWith(next.month))inc(count,await rowKey(r));
  const ids=new Set(rows.map(r=>r.id)),occurrences=new Map();
  for(let i=0;i<next.payments.length;i++){
   const p=next.payments[i],d=details[i],k=payId(p),ordinal=inc(occurrences,p.key);
@@ -238,7 +252,7 @@ async function readOverview(rows){
    if(v.card!==p.card)v.card='';
    v.left++;byKey.set(p.key,v)
   }
-  const candidates=rows.filter(r=>outKind(r.kind)&&r.date.startsWith(data.month));
+  const candidates=rows.filter(r=>!isBank(r.source)&&outKind(r.kind)&&r.date.startsWith(data.month));
   const keys=await Promise.all(candidates.map(async r=>{
    const name=r.merchant.replace(/[^가-힣A-Za-z0-9]/g,'').toLowerCase();
    const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',encode.encode(r.date+'|'+r.amount+'|'+name)));
@@ -266,10 +280,14 @@ function chart(book){
  const months=Array.from({length:6},(_,i)=>move(i-5)),v=months.map(m=>monthValue(m,book)),top=Math.max(...v,1);
  return '<section class="box"><div class="row"><h2>월별 지출</h2><small>최근 6개월</small></div><div class="chart">'+months.map((m,i)=>'<div class="col" title="'+(v[i]===null?'기록 없음':won(v[i]))+'"><div style="height:'+Math.max(4,105*v[i]/top)+'px"></div>'+Number(m.slice(5))+'월</div>').join('')+'</div><div class="row"><small>전월 지출</small><b>'+(v[4]===null?'기록 없음':won(v[4]))+'</b></div></section>'
 }
+function bankLine(r){
+ if(!isBank(r.label))return slot(6,r.label,r.amount);
+ return '<button class="slot bankLine" data-bank="'+r.label+'" aria-label="'+r.label+' 거래 내역"><span class="label">'+icon(6)+r.label+'</span><b>'+won(r.amount)+'</b><span aria-hidden="true">›</span></button>'
+}
 function banks(){
  const list=overview?.accounts||[];
  return '<section class="box bank"><div class="row"><h2>통장 총잔액</h2><small>'+(list.length?list.length+'개 계좌':'')+'</small></div>'+
- (list.length?'<b class="bankTotal">'+won(list.reduce((s,r)=>s+r.amount,0))+'</b>'+list.map(r=>slot(6,r.label,r.amount)).join('')+'<small>비주얼 가계부 · '+txt(overview.bankChecked||overview.checked)+' 확인<br>'+(overview.clubExcluded?'모임통장 잔액 제외<br>':'')+txt(summaryMessage||(overview.web?'비주얼 웹에서 확인한 잔액이에요.':'휴대폰에서 마지막으로 확인한 잔액이에요.'))+'</small>':
+ (list.length?'<b class="bankTotal">'+won(list.reduce((s,r)=>s+r.amount,0))+'</b>'+list.map(bankLine).join('')+'<small>비주얼 가계부 · '+txt(overview.bankChecked||overview.checked)+' 확인<br>'+(overview.clubExcluded?'모임통장 잔액 제외<br>':'')+txt(summaryMessage||(overview.web?'비주얼 웹에서 확인한 잔액이에요.':'휴대폰에서 마지막으로 확인한 잔액이에요.'))+'</small>':
  '<p class="muted">'+txt(mode==='cloud'?(summaryMessage||'휴대폰에서 확인한 잔액이 아직 없어요.'):mode?'기기 모드에서는 통장 잔액을 불러오지 않아요.':'계정 연결 후 휴대폰에서 확인한 잔액을 볼 수 있어요.')+'</p>')+'</section>'
 }
 function cards(a,detail=false){
@@ -315,12 +333,19 @@ function render(){
  const box=$('content');
  if(tab===0)box.innerHTML='<div class="grid">'+hero+banks()+cards(a)+'<section class="box"><div class="row"><h2>최근 거래</h2><button class="link" data-page="1">모두 보기 ›</button></div>'+items(a.slice(0,5))+'</section></div>';
  if(tab===1){
- box.innerHTML='<section class="box tall"><div class="row"><h2>거래 내역</h2><small>'+(filter==='모임통장'?grouped.length:a.length)+'건</small></div><input class="search" id="search" type="search" placeholder="내용, 카드, 분류 검색"><div class="segment">'+['전체',...(grouped.length?['모임통장']:[]),...types].map(s=>'<button data-filter="'+s+'" class="'+(s===filter?'on':'')+'">'+s+'</button>').join('')+'</div><div id="entries"></div></section>';
+ const current=bankFilter?a.filter(r=>r.source===bankFilter):a;
+ const waiting=current.filter(pendingBank).length;
+ const filters=['전체',...(waiting?['미분류']:[]),...(!bankFilter&&grouped.length?['모임통장']:[]),...types];
+ if(!filters.includes(filter))filter='전체';
+ const banksBar='<div class="bankBar" role="group" aria-label="은행 선택">'+['',...bankNames].map(v=>'<button data-bank="'+v+'" aria-pressed="'+(bankFilter===v)+'">'+(v||'전체 거래')+'</button>').join('')+'</div>';
+ box.innerHTML='<section class="box tall"><div class="row"><h2>거래 내역</h2><small></small></div>'+banksBar+
+  '<input class="search" id="search" type="search" placeholder="내용, 카드, 분류 검색"><div class="segment">'+filters.map(s=>'<button data-filter="'+s+'" class="'+(s===filter?'on':'')+'">'+s+(s==='미분류'?' '+waiting:'')+'</button>').join('')+'</div><div id="entries"></div></section>';
  const show=()=>{
   const group=filter==='모임통장',query=$('search').value.trim().toLowerCase();
-  const matches=(group?grouped:a).filter(r=>(group||filter==='전체'||filter===r.kind)&&[r.merchant,r.source,r.cat,cardOf(r),displayCat(r)].some(f=>f.toLowerCase().includes(query)));
+  const matches=(group?grouped:current).filter(r=>(group||filter==='전체'||filter===r.kind||(filter==='미분류'&&pendingBank(r)))&&[r.merchant,r.source,r.cat,cardOf(r),displayCat(r)].some(f=>f.toLowerCase().includes(query)));
   box.querySelector('h2+small').textContent=matches.length+'건';
-  $('entries').innerHTML=(group?'<p class="muted">개인 수입·지출과 잔액에서 제외한 모임 거래예요.</p>':filter==='이체'?'<p class="muted">용도가 확인되지 않은 계좌 입출금은 수입·지출에 포함하지 않아요.</p>':'')+items(matches);
+  const note=group?'개인 수입·지출과 잔액에서 제외한 모임 거래예요.':filter==='미분류'?'용도를 정하기 전까지 수입·지출에서 제외해요. 거래를 눌러 분류하세요.':bankFilter?'거래를 누르면 구분과 분류를 바꿀 수 있어요.':filter==='이체'?'이체는 수입·지출에 포함하지 않아요.':'';
+  $('entries').innerHTML=(note?'<p class="muted">'+note+'</p>':'')+items(matches);
   if(group)for(const e of $('entries').querySelectorAll('[data-edit]')){e.removeAttribute('data-edit');e.disabled=true}
  };
  $('search').oninput=show;show()
@@ -660,7 +685,7 @@ $('vEnable').onclick=()=>{
 $('vRefresh').onclick=()=>{window.VisualLink.refresh();$('vReport').textContent='기기에서 확인 중…'};
 $('vDisable').onclick=()=>{window.VisualLink.stop();showVisual()};
 function closeBook(){
- pcWaiting=pcResult="";phonePoll=webCheck=webRevision=0;overview=null;matchedCards.clear();cardFilter='';summaryVersion++;summaryMessage='';
+ pcWaiting=pcResult="";phonePoll=webCheck=webRevision=0;overview=null;matchedCards.clear();cardFilter='';bankFilter='';filter='전체';summaryVersion++;summaryMessage='';
  $('resumePanel').hidden=true;retryOnResume=false;
  generation++;auth=null;vault=null;salt=null;mode='';records=[];active=null;syncTime='';tab=0;$('login').reset();$('form').reset();$('ident').textContent='';render()
 }
@@ -741,12 +766,38 @@ $('settings').onclose=()=>{$('password').value='';$('devicePass').value='';if(!m
 $('refresh').onclick=sync;
 $('connect').onclick=settings;
 $('help').onclick=()=>$('info').showModal();
+function updateHint(){
+ const k=$('kind').value,c=$('cat').value,bank=isBank($('source').value);
+ $('bankPresetBox').hidden=!bank;
+ const hint={
+  '지출':'개인 지출에 포함해요.','수입':'개인 수입에 포함해요.',
+  '이체':'본인 계좌 이동은 수입·지출에서 제외해요. 페이 충전은 지출로 선택하세요.',
+  '대납':'개인 지출에서 제외하고 돌려받을 금액에 더해요.',
+  '정산 입금':'수입에서 제외하고 돌려받을 금액에서 빼요.',
+  '대납 환불':'수입에서 제외하고 대납 잔액에서 빼요. 대납과 무관한 코트 환불은 이체로 선택하세요.',
+  '환불':'개인 지출에서 차감해요. 공용 비용은 대납 환불로 선택하세요.',
+  '카드대금':'카드 승인과 중복되지 않도록 지출에서 제외해요.'
+ };
+ $('hint').textContent=k==='지출'&&c.endsWith('충전')?'충전 시 지출에 포함해요. 같은 충전금으로 결제한 내역은 이체의 ‘충전금 사용’으로 분류하세요.':
+  k==='이체'&&c==='코트 환불'?'수입·지출과 대납 잔액을 모두 그대로 유지해요.':
+  k==='이체'&&c==='충전금 사용'?'이미 충전 시 지출에 넣은 금액을 다시 더하지 않아요.':hint[k]||'';
+}
 function updateCats(){
  const k=$('kind').value;
- $('cat').innerHTML=opts(cats[k]||[k]);$('catlabel').hidden=!cats[k];
- $('hint').textContent=({'이체':'본인 계좌 이동·간편결제 충전은 지출에 더하지 않습니다.','대납':'공동 비용을 먼저 냈을 때 선택하세요.','정산 입금':'대납 차액에서만 차감합니다.','환불':'개인 지출에서 차감합니다. 공용 비용은 대납 환불로 기록하세요.','카드대금':'승인 내역과 중복되지 않도록 개인 지출에서 제외합니다.'})[k]||''
+ $('cat').innerHTML=(cats[k]||[k]).map(c=>'<option value="'+txt(c)+'">'+txt(c==='이체'?'미분류':c)+'</option>').join('');
+ $('catlabel').hidden=!cats[k];$('bankPreset').value='';updateHint()
 }
+$('bankPreset').innerHTML+=bankPresets.map(([k,c],i)=>{
+ const label=({'아파트 월세':'주거용 아파트 월세','사무실 월세':'업무용 사무실 월세'})[c]||c;
+ return '<option value="'+i+'">'+k+' · '+label+'</option>'
+}).join('');
+$('bankPreset').onchange=()=>{
+ const i=$('bankPreset').value;if(!i)return;
+ const [k,c]=bankPresets[Number(i)];$('kind').value=k;updateCats();$('cat').value=c;
+ $('bankPreset').value=i;updateHint()
+};
 $('kind').innerHTML=opts(types);$('source').innerHTML=opts(methods);$('kind').onchange=updateCats;
+$('source').onchange=$('cat').onchange=()=>{$('bankPreset').value='';updateHint()};
 let creation=null;
 function edit(r){
  if(!mode){settings();return}
@@ -759,10 +810,11 @@ function edit(r){
  if(pending)$('origin').textContent=(pending.date?'날짜와 금액을 확인하세요. ':'날짜가 없어 오늘로 채웠어요. ')+(pending.incoming?'입금은 수입·정산·이체 중에서 선택하세요. ':'구분과 결제 수단을 확인하세요. ')+(mode==='cloud'?'저장 시 개인 장부에 반영돼요.':'이 기기에만 저장돼요.');
  $('amount').value=r?.amount||pending?.amount||'';$('merchant').value=r?.merchant||'';
  $('date').value=r?.date||pending?.date||dateK();
- $('source').value=r?.source??pending?.source??methods[0];
+ $('source').value=r?.source??pending?.source??(bankFilter||methods[0]);
  $('kind').value=r?.kind??pending?.kind??types[0];updateCats();if(r)$('cat').value=r.cat;
  if(pending?.cat)$('cat').value=pending.cat;
- if(pending&&['지출','환불'].includes(pending.kind))$('cat').value='기타';
+ if(pending&&!pending.cat&&['지출','환불'].includes(pending.kind))$('cat').value='기타';
+ updateHint();
  $('editor').showModal()
 }
 $('create').onclick=()=>edit();
@@ -771,6 +823,11 @@ $('editor').oncancel=e=>{if(busy)e.preventDefault()};
 $('merchant').onchange=()=>{
  if(active)return;
  const s=$('merchant').value;
+ if(isBank($('source').value)){
+  const cat=describedExpense(s);
+  if(cat&&$('kind').value==='지출'&&$('cat').selectedIndex===0){$('cat').value=cat;updateHint()}
+  return
+ }
  const rule=ledgerView({merchant:s,kind:$('kind').value});
  if(rule.kind!==$('kind').value){
   $('kind').value=rule.kind;updateCats();$('cat').value=rule.cat;
@@ -837,7 +894,10 @@ async function change(r,del,separate=false){
  let updated=list.filter(x=>x.id!==r.id);if(!del)updated.push(r);
  if(mode==='local')await persist(updated);
  if(mode==='cloud')await readOverview(updated);
- records=updated;$('editor').close();month=r.date.slice(0,7);filter='전체';render()
+ records=updated;$('editor').close();month=r.date.slice(0,7);
+ if(bankFilter&&r.source!==bankFilter)bankFilter='';
+ if(!bankFilter||filter!=='미분류')filter='전체';
+ render()
  }catch(e){$('warning').textContent=error(e)}finally{busy=false;$('submit').disabled=false;$('remove').disabled=false}
 }
 $('form').onsubmit=e=>{
@@ -855,7 +915,10 @@ $('prev').onclick=()=>{month=move(-1);render()};$('next').onclick=()=>{month=mov
 document.addEventListener('click',e=>{
  const b=e.target.closest('button');if(!b)return;
  if(b.classList.contains('cross')){if(!busy)b.closest('dialog').close();return}
- if(b.dataset.card!==undefined){cardFilter=b.dataset.card;tab=2;render();document.querySelector('.detailHead')?.scrollIntoView({block:'center'});return}
+ if(b.dataset.bank!==undefined){
+  bankFilter=b.dataset.bank;filter='전체';tab=1;render();document.querySelector('.box.tall')?.scrollIntoView({block:'start'});return
+ }
+ if(b.dataset.card!==undefined){bankFilter='';cardFilter=b.dataset.card;tab=2;render();document.querySelector('.detailHead')?.scrollIntoView({block:'center'});return}
  if(b.dataset.page!==undefined)nav(+b.dataset.page);
  if(b.dataset.filter){filter=b.dataset.filter;render()}
  if(b.dataset.edit)edit(ledgerView(records.find(x=>x.id===b.dataset.edit)))
@@ -867,6 +930,21 @@ document.addEventListener('visibilitychange',()=>{
 window.addEventListener('online',()=>{if(retryOnResume)restoreBook();else if(mode==='cloud'&&!document.querySelector('dialog[open]'))sync()});
 window.addEventListener('storage',e=>{if(e.key===storage&&mode==='local')sync()});
 // User-provided text only. Never use a clipboard API, background listener or network parser.
+function describedExpense(text){
+ const s=text.replace(/[^가-힣a-zA-Z]/g,'').toUpperCase();
+ if(/환불|취소|반환|입금|정산|대납|카드대금|내계좌|본인계좌|자동충전설정/.test(s))return '';
+ if(s.includes('충전')){
+  if(/네이버페이|NAVERPAY|NPAY|엔페이/.test(s))return '네이버페이 충전';
+  if(/당근페이|KAROTPAY/.test(s))return '당근페이 충전';
+  if(/토스페이|TOSSPAY/.test(s))return '토스페이 충전';
+  if(/지역화폐|지역사랑상품권|다온카드/.test(s))return '지역화폐 충전'
+ }
+ if(s.includes('월세')){
+  if(/사무실/.test(s))return '사무실 월세';
+  if(/아파트/.test(s))return '아파트 월세'
+ }
+ return ''
+}
 function parseSnippet(raw,today=dateK()){
  if(!raw||raw.length>600)return {error:'짧은 거래 문구 한 건만 넣어 주세요.'};
  const s=raw.normalize('NFKC').replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g,'').replace(/\s+/g,' ').trim();
@@ -884,7 +962,8 @@ function parseSnippet(raw,today=dateK()){
  const amount=Number(amounts[0][0].replace(/\D/g,''));
  if(!Number.isSafeInteger(amount)||amount<=0||amount>999999999999)return {error:'금액을 확인해 주세요.'};
  const sources=[['신한은행',/신한은행|신한SOL뱅크|신한쏠뱅크/i],['신한카드',/신한카드|신한SOL페이|신한쏠페이|신한플레이/i],['토스뱅크',/토스(?!증권|페이)|TOSSBANK/i],['카카오페이',/카카오페이|KAKAOPAY/i],['현대카드',/현대카드/],['네이버페이',/네이버페이/]].filter(x=>x[1].test(flat));
- const source=sources.length===1?sources[0][0]:'';
+ const banks=sources.filter(([v])=>isBank(v));
+ const source=sources.length===1?sources[0][0]:banks.length===1&&sources.every(([v])=>isBank(v)||v.endsWith('페이'))?banks[0][0]:'';
  let kind='',incoming=false;
  if(/환불|승인취소|결제취소|취소완료|취소/.test(flat))kind='환불';
  else if(/카드(?:결제|이용)?대금|카드값/.test(flat))kind='카드대금';
@@ -901,6 +980,10 @@ function parseSnippet(raw,today=dateK()){
    if(!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date||date>today)return {error:'날짜가 모호해요. 날짜를 빼거나 연·월·일을 확인해 주세요.'}
  }
  const rule=ledgerView({merchant:s,kind:incoming?'수입':kind});
+ if(isBank(source)&&!incoming&&/코트비?환불/.test(flat))return {amount,kind:'대납 환불',cat:'기타 대납',source,date,incoming};
+ const expenseCat=describedExpense(flat);
+ if(expenseCat&&!incoming&&kind!=='카드대금'&&!source.endsWith('카드'))return {amount,kind:'지출',cat:expenseCat,source,date,incoming};
+ if(isBank(source)&&/내계좌|본인계좌|계좌간이체|자산이동/.test(flat)&&kind!=='환불')return {amount,kind:'이체',cat:'본인 계좌 이동',source,date,incoming};
  if(['대납','정산 입금','대납 환불'].includes(rule.kind))return {amount,kind:rule.kind,cat:rule.cat,source,date,incoming};
  return {amount,kind,source,date,incoming}
 }

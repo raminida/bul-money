@@ -276,6 +276,48 @@ async function run(){
   await api(collection+'/'+transfer.id,'DELETE');
   await phone.p.evaluate(()=>{mockOverview.asOf++});await refresh(phone);assert.equal((await list()).length,4)
  });
+ await test('bank detail, manual category precedence, own transfer, top-up and group privacy across devices',async()=>{
+  const day=date(),m=day.slice(0,7),t=Date.now()-5000;
+  const checked=new Date(t+32400000).toISOString().slice(0,16).replace('T',' ');
+  const row=(i,source,merchant,kind='이체',cat=kind)=>({date:day,id:id(i),amount:i*100,source,merchant,kind,cat});
+  const data={schema:1,web:true,month:m,checked,asOf:t,payments:[],totals:{[m]:0},accounts:[
+   {label:'신한은행',amount:120000},{label:'토스뱅크',amount:90000}],bankChecked:checked,cardChecked:checked,clubExcluded:true,banksFresh:true,cardsFresh:true,
+   movements:[row(1,'신한은행','출금 · 예시 임대인'),row(2,'토스뱅크','타계좌'),row(3,'신한은행','코트비환불','대납 환불','기타 대납'),
+    row(4,'신한은행','공동 선결제'),row(5,'토스뱅크','충전','지출','네이버페이 충전'),row(6,'기타','모임통장 · 회원 환불')]};
+  const phone=await client(true,data),p=phone.p;
+  await p.setViewportSize({width:360,height:800});
+  assert.equal(await p.innerText('.hero strong'),'500원');
+  assert.equal(await p.innerText('.bankTotal'),'210,000원');
+  await p.click('.bankLine[data-bank="신한은행"]');
+  assert.equal(await p.locator('#entries .item').count(),3);
+  await p.click('[data-filter="미분류"]');
+  assert.equal(await p.locator('#entries .item').count(),2);
+  await p.click('[data-edit="'+id(1)+'"]');
+  assert.equal(await p.inputValue('#source'),'신한은행');
+  assert(await p.isVisible('#cat'));assert(await p.isVisible('#bankPreset'));
+  for(const [i,cat] of ['아파트 월세','사무실 월세','지역화폐 충전','네이버페이 충전','당근페이 충전','토스페이 충전'].entries()){
+   await p.selectOption('#bankPreset',String(i+1));assert.equal(await p.inputValue('#cat'),cat);assert.equal(await p.inputValue('#kind'),'지출')
+  }
+  await p.selectOption('#bankPreset','2');
+  assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&$('editor').scrollWidth<=$('editor').clientWidth+1));
+  assert.equal(await save(phone),false);
+  assert.equal(await p.locator('#entries .item').count(),1);
+  await p.click('[data-edit="'+id(4)+'"]');await p.selectOption('#kind','대납');await p.selectOption('#cat','클럽 B');assert.equal(await save(phone),false);
+  await p.click('[data-edit="'+id(3)+'"]');await p.selectOption('#kind','이체');await p.selectOption('#cat','코트 환불');assert.equal(await save(phone),false);
+  await p.click('.bankBar [data-bank="토스뱅크"]');assert.equal(await p.locator('#entries .item').count(),2);
+  await p.click('[data-edit="'+id(2)+'"]');await p.selectOption('#bankPreset','0');assert.equal(await save(phone),false);
+  await p.evaluate(()=>{mockOverview.asOf++;mockOverview.movements[0].kind='지출';mockOverview.movements[0].cat='기타'});await refresh(phone);
+  const pc=await client();assert.equal(await pc.p.innerText('.hero strong'),'600원');assert.equal(await pc.p.innerText('.hero .lime'),'0원');
+  assert.equal(await pc.p.innerText('.bankTotal'),'210,000원');
+  const docs=await list();assert.equal(docs.length,6);
+  const cat=n=>docs.find(x=>x.name.endsWith('/'+id(n))).fields.cat.stringValue;
+  assert.deepEqual([1,2,3,4].map(cat),['사무실 월세','본인 계좌 이동','코트 환불','클럽 B']);
+  await pc.p.click('.bankLine[data-bank="신한은행"]');assert.match(await pc.p.innerText('#entries'),/사무실 월세/);
+  await pc.p.click('[data-edit="'+id(1)+'"]');await pc.p.selectOption('#cat','아파트 월세');assert.equal(await save(pc),false);
+  await refresh(phone);await p.click('.bankBar [data-bank="신한은행"]');assert.match(await p.innerText('#entries'),/아파트 월세/);
+  await p.click('nav [data-page="2"]');assert.equal(await p.locator('.slot b').first().innerText(),'400원');
+  await p.click('nav [data-page="3"]');assert.match(await p.innerText('#content'),/아파트 월세/);assert.match(await p.innerText('#content'),/네이버페이 충전/)
+ });
  await test('owner rules, malformed amount and unauthenticated access',async()=>{
   await seed(1);const dest=collection+'/'+id(1);
   for(const who of [null,'anotherSyntheticUser'])for(const method of ['GET','DELETE','PATCH'])

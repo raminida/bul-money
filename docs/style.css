@@ -85,3 +85,17 @@
  .quick #openImport,.quick #visual:not([hidden]){font-size:12px;gap:4px;padding:10px 7px}
  .quick #vAction{padding:3px 6px}
 }
+
+.bankLine{width:100%;border-radius:0;gap:8px;text-align:left}
+.bankLine b{margin-left:auto;white-space:nowrap}
+.bankLine>span:last-child{font-size:20px;color:#467561}
+.bankLine:is(:focus-visible,:hover){background:#f0f8f4}
+.bankBar{display:flex;gap:4px;background:#edf3ef;padding:4px;border-radius:13px;margin:14px 0 5px}
+.bankBar button{flex:1;min-width:0;padding:10px 2px;font-size:14px;color:#415b50;border-radius:10px}
+.bankBar button[aria-pressed=true]{background:#134d3e;color:white;font-weight:700}
+#bankPresetBox:not([hidden]){display:block;margin-top:12px;color:#12604b}
+#bankPreset{background:#f1f9f4;border-color:#a3cdbb;font-size:14px}
+#editor select{min-width:0;width:100%}
+#editor .pair>label{min-width:0}
+#editor #hint{min-height:1.5em}
+@media(max-width:400px){.bankBar button{font-size:13px}.bankLine{gap:4px}.bankLine b{font-size:14px}}
