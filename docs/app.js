@@ -172,6 +172,24 @@ function cardOf(r){
  return r.source.endsWith('카드')?r.source:''
 }
 let summaryMessage='',summaryVersion=0;
+// A phone-generated opaque key distinguishes even two identical masked labels.
+const partyId=k=>typeof k==='string'&&/^[st][io][a-f0-9]{32}$/.test(k);
+const sameBank=(key,source)=>partyId(key)&&source===(key[0]==='s'?'신한은행':'토스뱅크');
+const originalImports=new WeakSet();
+function checkedBankMap(value,rules){
+ const out={};
+ if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length>(rules?300:600))throw Error('bank map');
+ for(const [key,v] of Object.entries(value)){
+  if(rules){
+   if(!partyId(key)||!types.includes(v?.kind)||!(cats[v.kind]||[v.kind]).includes(v.cat)||v.cat==='이체')throw Error('bank rule');
+   out[key]={kind:v.kind,cat:v.cat}
+  }else{
+   if(!/^[a-f0-9]{32}$/.test(key)||!partyId(v))throw Error('bank party');
+   out[key]=v
+  }
+ }
+ return out
+}
 function checkedSummary(input){
  if(!input||input.schema!==1||typeof input.month!=='string'||typeof input.checked!=='string'||
     !/^\d{4}-(0[1-9]|1[0-2])$/.test(input.month)||!input.checked.startsWith(input.month+'-')||
@@ -197,6 +215,8 @@ function checkedSummary(input){
  const tag=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v)?v:'';
  const checkedTime=v=>typeof v==='string'&&/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(v)&&Number.isFinite(Date.parse(v.replace(' ','T')+':00+09:00'))?v:input.checked;
  const extra={};
+ if(input.bankKeys!==undefined)extra.bankKeys=checkedBankMap(input.bankKeys,false);
+ if(input.bankRules!==undefined)extra.bankRules=checkedBankMap(input.bankRules,true);
  if(input.rules!==undefined)extra.rules=cleanRules(input.rules);
  if(input.forecast!==undefined){decodePlan(input.forecast);extra.forecast=input.forecast}
  if(input.costs!==undefined)extra.costs=checkedCosts(input.costs);
@@ -292,24 +312,47 @@ const groupCode=r=>r.kind==='이체'&&Object.keys(groupLabels).find(k=>groupLabe
 // Only opaque references travel in the summary. A removed or edited row stays that way.
 function addMovements(a,next,old,movements,rows,adds){
  const seen=new Map((old?.month===next.month?old.bankSeen||[]:[]).map(v=>[v.slice(0,32),v[32]]));
+ const keys=new Map(Object.entries(old?.bankKeys||{})),rules=old?.bankRules||{};
+ if(old?.bankRules)next.bankRules=rules;
  if(next.web&&next.banksFresh&&Array.isArray(movements)){
+  const previous=new Map(rows.map(r=>[r.id,r]));
   const ids=new Set([...rows,...adds.map(x=>x.row)].map(r=>r.id));
   for(const d of movements){
    if(!d||typeof d.date!=='string'||!d.date.startsWith(next.month+'-')||d.date>dateK())continue;
    const {id,date,amount,merchant,source,kind,cat}=d;
    const row={id,date,amount,merchant,source,kind,cat,created:next.asOf};
-   if(typeof id!=='string'||!valid(row)||!['신한은행','토스뱅크','기타'].includes(source)||seen.has(id))continue;
-   const code=groupCode(row)||'b';
+   if(typeof id!=='string'||!valid(row)||!['신한은행','토스뱅크','기타'].includes(source))continue;
+   const code=groupCode(row)||'b',party=sameBank(d.party,source)?d.party:'';
    if(code!=='b'&&!next.clubExcluded)continue;
+   const prior=previous.get(id);
+   if(party&&(!prior||prior.source===source||prior.source==='기타')){
+    if(keys.has(id)&&keys.get(id)!==party)continue;
+    keys.delete(id);keys.set(id,party)
+   }
+   if(seen.has(id))continue;
    if(seen.size>=1800||adds.length>=450)break;
    seen.set(id,code);
-   if(ids.has(id))continue;
+   // A pristine all-day calendar import may have won the create race.
+   // Never overwrite a subsequent edit, a review, a deletion, or an identified card.
+   const repair=party&&prior&&originalImports.has(prior)&&prior.source==='기타'&&
+    prior.date===date&&prior.amount===amount&&prior.created===Date.parse(date+'T00:00:00Z')&&
+    (party[1]==='o'?prior.kind==='지출'&&prior.cat==='기타':prior.kind==='수입'&&prior.cat==='기타 수입');
+   if(ids.has(id)&&!repair)continue;
+   if(repair)row.created=prior.created;
+   if(party&&rules[party])Object.assign(row,rules[party]);
    const name=decodeURIComponent(new URL(a.uri).pathname.slice(4))+'/'+id;
    const fields={};for(const f of entryKeys)fields[f]=typeof row[f]==='number'?{integerValue:String(row[f])}:{stringValue:row[f]};
-   ids.add(id);adds.push({row,write:{update:{name,fields},currentDocument:{exists:false}}})
+   const currentDocument=repair?{updateTime:prior.version}:{exists:false};
+   ids.add(id);adds.push({row,write:{update:{name,fields},currentDocument}})
   }
  }
+ if(keys.size)next.bankKeys=Object.fromEntries([...keys].slice(-600));
  if(seen.size)next.bankSeen=[...seen].map(([id,code])=>id+code)
+}
+function mergedEntries(rows,adds,versions){
+ const result=new Map(rows.map(r=>[r.id,r]));
+ adds.forEach(({row},i)=>result.set(row.id,versions?{...row,version:versions[i].updateTime}:row));
+ return [...result.values()]
 }
 async function exchangeSummary(a,local,g,seq,rows,details,movements){
  const live=()=>mode==='cloud'&&a===auth&&generation===g&&seq===summaryVersion;
@@ -326,13 +369,13 @@ async function exchangeSummary(a,local,g,seq,rows,details,movements){
   if(cloud?.rules)next.rules=cloud.rules;
   if(cloud?.forecast||cloud?.rules){
    if(cloud.forecast)next.forecast=cloud.forecast;
-   next.costs=costSnapshot(personalRows([...rows,...adds.map(x=>x.row)],next),dateK().slice(0,7),next.rules)
+   next.costs=costSnapshot(personalRows(mergedEntries(rows,adds),next),dateK().slice(0,7),next.rules)
   }
   if(!live())return;
   try{
    const result=await summaryCommit(state,next,bearer,adds.map(e=>e.write));
    if(!live())return;
-   adds.forEach(({row},i)=>rows.push({...row,version:result.versions[i].updateTime}));
+    if(adds.length)rows.splice(0,rows.length,...mergedEntries(rows,adds,result.versions));
    return result.payload
   }catch(e){if(e.status!==412||attempt)throw e}
  }
@@ -725,6 +768,7 @@ function unpack(doc){
 
  const r={}; for(const [k,f] of Object.entries(doc.fields||{}))if(['amount','created','kind','source','cat','merchant','date'].includes(k))r[k]=f.integerValue!==undefined?Number(f.integerValue):f.stringValue;
  r.id=doc.name.split('/').pop();r.version=doc.updateTime;
+ if(doc.createTime===doc.updateTime)originalImports.add(r);
  if(!valid(r)||r.created<=0)incomplete();return r
 }
 const session=window.BookSession;
@@ -1117,6 +1161,9 @@ $('help').onclick=()=>$('info').showModal();
 function updateHint(){
  const k=$('kind').value,c=$('cat').value,bank=isBank($('source').value);
  $('bankPresetBox').hidden=!bank;
+ const key=overview?.bankKeys?.[active?.id];
+ $('bankScopeBox').hidden=!(mode==='cloud'&&active&&active.source===$('source').value&&sameBank(key,active.source));
+ $('bankScope').options[2].disabled=!overview?.bankRules?.[key];
  const hint={
   '지출':'개인 지출에 포함해요.','수입':'개인 수입에 포함해요.',
   '이체':'본인 계좌 이동은 수입·지출에서 제외해요. 페이 충전은 지출로 선택하세요.',
@@ -1150,6 +1197,7 @@ let creation=null;
 function edit(r){
  if(!mode){settings();return}
  active=r||null;creation=null;
+ $('bankScope').value='learn';
  $('warning').textContent='';$('editTitle').textContent=r?'거래 수정':pending?'가져온 거래 확인':'거래 기록';$('remove').hidden=!r;
  $('origin').textContent=mode==='cloud'?'저장을 누르면 이 항목을 개인 Firebase 장부에 반영합니다.':'이 기기의 브라우저 저장소에 기록합니다.';
  $('origin').classList.toggle('review',!!pending);
@@ -1196,6 +1244,22 @@ async function assignIdentity(r,separate){
  }
  r.id=creation.id;r.created=creation.created
 }
+async function bankDecision(r,bearer){
+ if(!active||$('bankScopeBox').hidden||$('bankScope').value==='once')return;
+ const key=overview?.bankKeys?.[r.id],forget=$('bankScope').value==='forget';
+ if(!sameBank(key,r.source)||active.source!==r.source)return;
+ if(!forget&&(pendingBank(r)||(active.kind===r.kind&&active.cat===r.cat)))return;
+ const decision=forget?null:{kind:r.kind,cat:r.cat};
+ const before=overview.bankRules?.[key];
+ if(decision?.kind===before?.kind&&decision?.cat===before?.cat)return;
+ const state=await summaryRead(auth,bearer),cloud=state.cloud,now=cloud?.bankRules?.[key];
+ if(cloud?.bankKeys?.[r.id]!==key||now?.kind!==before?.kind||now?.cat!==before?.cat)throw Object.assign(Error(),{status:412});
+ const rules={...cloud.bankRules};
+ if(forget)delete rules[key];else rules[key]=decision;
+ const next={...cloud,bankRules:checkedBankMap(rules,true)};
+ if(cloud.forecast||cloud.rules)next.costs=costSnapshot(personalRows(records.map(x=>x.id===r.id?r:x),next),dateK().slice(0,7),next.rules);
+ return {state,next}
+}
 async function commitEntry(r,del){
  if((del&&!active)||(active&&(!active.version||active.id!==r.id)))throw Object.assign(Error(),{status:412});
  const currentDocument=active?{updateTime:active.version}:{exists:false};
@@ -1205,6 +1269,13 @@ async function commitEntry(r,del){
  const write=del?{delete:name,currentDocument}:{update:{name,fields},currentDocument};
  const bearer=await token();
  try{
+  const decision=!del&&await bankDecision(r,bearer);
+  if(decision){
+   // Save the category and its future matching rule together, or neither.
+   const saved=await summaryCommit(decision.state,decision.next,bearer,[write]);
+   overview=saved.payload;
+   return unpack({name,fields,updateTime:saved.versions[0].updateTime})
+  }
   const resp=await request(uri,'POST',{writes:[write]},bearer);
   if(!Array.isArray(resp.writeResults)||resp.writeResults.length!==1)incomplete();
   return del?r:unpack({name,fields,updateTime:resp.writeResults[0].updateTime})

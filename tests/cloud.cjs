@@ -276,6 +276,40 @@ async function run(){
   await api(collection+'/'+transfer.id,'DELETE');
   await phone.p.evaluate(()=>{mockOverview.asOf++});await refresh(phone);assert.equal((await list()).length,4)
  });
+ await test('numbered bank parties, untouched calendar recovery, atomic learn, scope, forget and replay',async()=>{
+  const day=date(),m=day.slice(0,7),t=Date.now()-4500,checked=new Date(t+32400000).toISOString().slice(0,16).replace('T',' ');
+  const party='so'+id(161),make=(n,key=party)=>({id:id(n),date:day,amount:1000+n,party:key,source:'신한은행',merchant:'출금 · 샘플',kind:'이체',cat:'이체'});
+  for(const n of [1,2]){
+   const doc=fake(n);
+   doc.fields.merchant.stringValue='샘플';doc.fields.source.stringValue='기타';
+   doc.fields.created.integerValue=String(Date.parse(day));
+   assert.equal((await api(collection+'?documentId='+id(n),'POST',JSON.stringify(doc))).status,200);
+   if(n===2){doc.fields.merchant.stringValue='직접 수정';assert.equal((await api(collection+'/'+id(n),'PATCH',JSON.stringify(doc))).status,200)}
+  }
+  const data={schema:1,web:true,month:m,checked,asOf:t,payments:[],totals:{[m]:0},accounts:[
+   {label:'신한은행',amount:8000},{label:'토스뱅크',amount:1000}],bankChecked:checked,cardChecked:checked,banksFresh:true,cardsFresh:true,
+   movements:[make(1),make(1),make(2)]};
+  const phone=await client(true,data),pc=await client(),p=pc.p;
+  const get=async()=>JSON.parse((await (await api(summary)).json()).fields.payload.stringValue);
+  const byId=async n=>(await list()).find(x=>x.name.endsWith('/'+id(n))).fields;
+  const more=async rows=>{await phone.p.evaluate(rows=>{mockOverview.asOf++;mockOverview.movements.push(...rows)},rows);await refresh(phone)};
+  assert.equal((await list()).length,2);assert.equal((await byId(1)).source.stringValue,'신한은행');
+  assert.equal((await byId(2)).merchant.stringValue,'직접 수정');assert.equal((await byId(2)).source.stringValue,'기타');
+  assert.equal(await phone.p.innerText('.hero strong'),'1,002원');
+  await p.click('.bankLine[data-bank="신한은행"]');await p.click('[data-edit="'+id(1)+'"]');
+  assert.equal(await p.inputValue('#bankScope'),'learn');assert(await p.isVisible('#bankScope'));
+  await p.selectOption('#kind','지출');await p.selectOption('#cat','보험');
+  pc.fx.offline=true;assert(await save(pc));assert(!(await get()).bankRules);assert.equal((await byId(1)).cat.stringValue,'이체');
+  pc.fx.offline=false;assert.equal(await save(pc),false);
+  assert.equal((await get()).bankRules[party].cat,'보험');assert(!JSON.stringify(await get()).includes('샘플'));
+  await more([make(3),make(4,'so'+id(162)),{...make(5,'si'+id(161)),merchant:'입금 · 샘플'},{...make(6,'to'+id(161)),source:'토스뱅크'}]);
+  assert.equal((await byId(3)).cat.stringValue,'보험');
+  for(const n of [4,5,6])assert.equal((await byId(n)).cat.stringValue,'이체');
+  await refresh(pc);await p.click('[data-edit="'+id(3)+'"]');await p.selectOption('#bankScope','once');await p.selectOption('#cat','생활');assert.equal(await save(pc),false);
+  await more([make(7)]);assert.equal((await byId(7)).cat.stringValue,'보험');assert.equal((await byId(3)).cat.stringValue,'생활');
+  await p.click('[data-edit="'+id(1)+'"]');await p.selectOption('#bankScope','forget');assert.equal(await save(pc),false);
+  await more([make(8)]);await more([]);assert.equal((await byId(8)).cat.stringValue,'이체');assert.equal((await list()).length,8)
+ });
  await test('bank detail, manual category precedence, own transfer, top-up and group privacy across devices',async()=>{
   const day=date(),m=day.slice(0,7),t=Date.now()-5000;
   const checked=new Date(t+32400000).toISOString().slice(0,16).replace('T',' ');

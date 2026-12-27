@@ -7,8 +7,8 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://identitytoolkit.googleapis.com https://firestore.googleapis.com https://securetoken.googleapis.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'">
 <title>불양TV · 내 돈 관리</title>
-<link rel="icon" href="./mark.svg"><link rel="stylesheet" href="./style.css?v=201web1">
-<script defer src="./app.js?v=201web1"></script>
+<link rel="icon" href="./mark.svg"><link rel="stylesheet" href="./style.css?v=202web1">
+<script defer src="./app.js?v=202web1"></script>
 </head>
 <body>
 <div id="shell">
@@ -25,7 +25,7 @@
 <button type="button" id="retryAccount" class="primary wide">다시 연결</button>
 <button type="button" id="forgetAccount" class="secondary wide">이 기기에서 로그아웃</button></div>
 <div id="content"></div>
-<footer>불양TV 머니 2.0.1 &nbsp; · &nbsp; <button id="help">사용 안내</button></footer>
+<footer>불양TV 머니 2.0.2 &nbsp; · &nbsp; <button id="help">사용 안내</button></footer>
 </main></div>
 <dialog id="importDialog" aria-labelledby="pasteTitle">
 <div class="row"><h2 id="pasteTitle">거래 문구 가져오기</h2><button type="button" class="cross" aria-label="닫기">×</button></div>
@@ -36,7 +36,7 @@
 <button type="button" class="primary wide" id="parse">거래 확인하기</button>
 </dialog>
 <dialog id="vSettings" aria-labelledby="vTitle">
-<div class="row"><h2 id="vTitle">비주얼 가계부 <small>2.0.1</small></h2><button type="button" class="cross" aria-label="닫기">×</button></div>
+<div class="row"><h2 id="vTitle">비주얼 가계부 <small>2.0.2</small></h2><button type="button" class="cross" aria-label="닫기">×</button></div>
 <div id="pcPanel" hidden>
 <div class="vPanel"><b id="pcState"></b><p id="pcMessage" role="status"></p><small id="pcChecked"></small></div>
 <button class="primary wide" id="pcSync" type="button">지금 동기화</button>
@@ -68,6 +68,8 @@
 <label>내용<input id="merchant" required maxlength="48" placeholder="예) 점심, 유튜브 입금" autocomplete="off"></label>
 <div class="pair"><label>결제 수단<select id="source" required></select></label><label id="catlabel">분류<select id="cat"></select></label></div>
 <label id="bankPresetBox" hidden>계좌 거래 빠른 분류<select id="bankPreset"><option value="">거래 구분과 분류를 한 번에 선택</option></select></label>
+<label id="bankScopeBox" hidden>같은 은행 · 같은 거래처 · 같은 입출금 방향
+<select id="bankScope"><option value="learn">다음 거래에도 적용 · 금액 무관</option><option value="once">이 거래만 수정</option><option value="forget">이 거래 수정 후 자동 분류 해제</option></select></label>
 <p id="hint" class="muted"></p><p id="warning" role="alert"></p>
 <div class="row"><button id="remove" type="button">삭제</button><button class="primary wide" id="submit">저장</button></div>
 </form>
