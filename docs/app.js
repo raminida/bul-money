@@ -197,6 +197,7 @@ function checkedSummary(input){
  const tag=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v)?v:'';
  const checkedTime=v=>typeof v==='string'&&/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(v)&&Number.isFinite(Date.parse(v.replace(' ','T')+':00+09:00'))?v:input.checked;
  const extra={};
+ if(input.rules!==undefined)extra.rules=cleanRules(input.rules);
  if(input.forecast!==undefined){decodePlan(input.forecast);extra.forecast=input.forecast}
  if(input.costs!==undefined)extra.costs=checkedCosts(input.costs);
  if(input.clubExcluded===true)extra.clubExcluded=true;
@@ -322,9 +323,10 @@ async function exchangeSummary(a,local,g,seq,rows,details,movements){
   if(!next.reply&&cloud?.reply)next.reply=cloud.reply;
   const adds=await newCharges(a,next,cloud,details,rows);
   addMovements(a,next,cloud,movements,rows,adds);
-  if(cloud?.forecast){
-   next.forecast=cloud.forecast;
-   next.costs=costSnapshot(personalRows([...rows,...adds.map(x=>x.row)],next),dateK().slice(0,7))
+  if(cloud?.rules)next.rules=cloud.rules;
+  if(cloud?.forecast||cloud?.rules){
+   if(cloud.forecast)next.forecast=cloud.forecast;
+   next.costs=costSnapshot(personalRows([...rows,...adds.map(x=>x.row)],next),dateK().slice(0,7),next.rules)
   }
   if(!live())return;
   try{
@@ -441,7 +443,71 @@ function decodePlan(raw){
   a[13]<1||a[13]>12||a[13]>a[12]%100)bad();
  return a
 }
-const fixedNames=['주거 월세','사무실 월세','관리비','보험료','통신비','구독·회비'];
+// References point only to existing owner entries. No merchant, date or amount in a rule.
+function cleanRules(rules){
+ if(!Array.isArray(rules)||rules.length>500||rules.some(s=>typeof s!=='string'||!/^[a-f0-9]{32}[012][0-7]$/.test(s))||new Set(rules.map(s=>s.slice(0,32))).size!==rules.length)throw Error('rules');
+ return rules.slice()
+}
+function costResolver(book,rules){
+ const rows=new Map(book.filter(r=>r.kind==='지출').map(r=>[r.id,r]));
+ const single=new Map(),price=new Map(),vendors=new Map();
+ for(const rule of rules||[]){
+  const r=rows.get(rule.slice(0,32));if(!r)continue;
+  const k=nameKey(r),t=Number(rule[33]);
+  if(rule[32]==='0')single.set(r.id,t);
+  else if(k&&rule[32]==='1')vendors.set(k,t);
+  else if(k&&rule[32]==='2')price.set(k+'|'+r.amount,t)
+ }
+ return r=>single.get(r.id)??price.get(nameKey(r)+'|'+r.amount)??vendors.get(nameKey(r))??costType(r)
+}
+let activeRule=null;
+function ruleEditor(){
+ const book=personalRows(records,overview).filter(r=>r.kind==='지출'&&r.date.startsWith(month)).sort((a,b)=>b.date.localeCompare(a.date)||a.merchant.localeCompare(b.merchant));
+ const current=costResolver(personalRows(records,overview),overview?.rules);
+ $('ruleRows').innerHTML=book.map(r=>{
+  const t=current(r);
+  return '<button class="selectCost" data-cost-id="'+r.id+'"><span>'+txt(r.merchant)+'<small>'+r.date.slice(5)+' · '+txt(r.source)+' · '+txt(fixedNames[t]||'일반 지출')+'</small></span><b>'+won(r.amount)+' ›</b></button>'
+ }).join('')||'<p>이 달의 개인 지출이 없습니다.</p>';
+ $('ruleList').showModal()
+}
+function ruleDetail(id){
+ if(busy||mode!=='cloud')return;
+ const book=personalRows(records,overview);
+ const r=book.find(x=>x.id===id&&x.kind==='지출');if(!r)return;
+ const rules=overview?.rules||[],prior=rules.find(v=>v.startsWith(id));
+ activeRule={id,rules:JSON.stringify(rules),g:generation};
+ $('ruleCaption').textContent=r.merchant+' · '+won(r.amount)+' · '+r.date;
+ $('ruleKind').innerHTML=[...fixedNames,'일반 지출','자동 판단으로 복귀'].map((v,i)=>'<option value="'+i+'">'+txt(v)+'</option>').join('');
+ const t=costResolver(book,rules)(r);
+ $('ruleKind').value=String(t<0?7:t);
+ $('ruleRange').value=prior?prior[32]:'0';
+ $('ruleState').textContent='';
+ $('ruleList').close();$('ruleDetail').showModal()
+}
+$('ruleSave').onclick=async()=>{
+ if(!activeRule||busy||mode!=='cloud'||activeRule.g!==generation)return;
+ const {id,rules,g}=activeRule,a=auth,live=()=>auth===a&&generation===g;
+ const scope=$('ruleRange').value,t=$('ruleKind').value;
+ busy=true;$('ruleSave').disabled=true;
+ try{
+  const bearer=await token();if(!live())return;
+  const state=await summaryRead(a,bearer);if(!live())return;
+  if(!state.cloud||JSON.stringify(state.cloud.rules||[])!==rules)throw Error('conflict');
+  const book=personalRows(records,state.cloud);
+  const r=book.find(x=>x.id===id&&x.kind==='지출');if(!r)throw Error('missing');
+  const next=(state.cloud.rules||[]).filter(v=>!v.startsWith(id));
+  if(t!=='8')next.push(id+scope+t);
+  const payload={...state.cloud,rules:cleanRules(next),costs:costSnapshot(book,dateK().slice(0,7),next)};
+  const saved=await summaryCommit(state,payload,bearer);
+  if(!live())return;
+  overview=saved.payload;$('ruleDetail').close();render();report('고정비 분류를 반영했어요. 거래 원본은 유지됩니다.')
+ }catch{if(live())$('ruleState').textContent='저장을 확인하지 못했습니다. 다시 동기화해 주세요.'}
+ finally{busy=false;$('ruleSave').disabled=false}
+};
+$('ruleDetail').onclose=()=>{activeRule=null;$('ruleCaption').textContent=''};
+$('ruleDetail').oncancel=e=>{if(busy)e.preventDefault()};
+$('ruleList').onclose=()=>{$('ruleRows').textContent=''};
+const fixedNames=['주거 월세','사무실 월세','관리비','보험료','통신비','구독·회비','기타 주거 고정비'];
 function costType(r){
  const n=nameKey(r),cat=r.cat;
  if(/일괄|연체|미납|지로건강보험공단|보험금|보험환급|해지환급/.test(n))return -1;
@@ -450,10 +516,11 @@ function costType(r){
  if(/아파트관리비|주택관리비|공동관리비|^관리비|^apt관리비|사무실관리비/.test(n))return 2;
  if(cat==='보험'||/손해보험|화재보험|생명보험|국민건강|건강보험료|보험료|삼성화재|^fb보험|^cm보험/.test(n))return 3;
  if(/^(kt|skt|lguplus|엘지유플러스|에스케이텔레콤|케이티)(통신료|통신비|요금|자동납부|이동통신|휴대폰|인터넷|무선|유선|\d)*$|통신요금|휴대폰요금/.test(n))return 4;
- if(cat==='구독'||/월정액|정기구독|멤버십|월회비|구독료|정기결제|와우회원/.test(n))return 5;
+ if(displayCat(r)==='구독'||/월정액|정기구독|멤버십|월회비|구독료|정기결제|와우회원/.test(n))return 5;
  return -1
 }
-function estimateCosts(book,m){
+function estimateCosts(book,m,rules=[]){
+ const resolve=costResolver(book,rules);
  const expenses=book.filter(r=>r.kind==='지출'&&r.date.slice(0,7)<=m);
  const active=book.filter(r=>r.date.startsWith(m));
  const freq=new Map(),key=r=>nameKey(r).replace(/(?:20\d\d)?(?:0?[1-9]|1[0-2])월(?:분)?$/,'');
@@ -468,7 +535,8 @@ function estimateCosts(book,m){
  }
  const sums=fixedNames.map(()=>0),hits=fixedNames.map(()=>[]),maybe=[],other=[],remaining=new Map();
  for(const r of active.filter(t=>t.kind==='지출')){
-  const k=key(r),t=costType(r);
+  const k=key(r),t=resolve(r);
+  if(t===7){other.push(r);continue}
   if(t>=0){
    hits[t].push(r);sums[t]+=r.amount;
    const id=r.source+'|'+k;
@@ -494,12 +562,12 @@ function estimateCosts(book,m){
  const stats=[spend,fixed,spend-fixed,unclassified,maybe.length,...parts,sums[0],sums[1],sums[3],sums[4]];
  return {m,sums,hits,maybe,stats,fixed,spend,unclassified}
 }
-function costSnapshot(book,m){
- const c=estimateCosts(book,m);
+function costSnapshot(book,m,rules){
+ const c=estimateCosts(book,m,rules);
  return {month:m,totals:c.sums,stats:c.stats}
 }
 function checkedCosts(c){
- if(!c||!/^\d{4}-(0[1-9]|1[0-2])$/.test(c.month)||!Array.isArray(c.totals)||c.totals.length!==6||!Array.isArray(c.stats)||c.stats.length!==13||
+ if(!c||!/^\d{4}-(0[1-9]|1[0-2])$/.test(c.month)||!Array.isArray(c.totals)||![6,7].includes(c.totals.length)||!Array.isArray(c.stats)||c.stats.length!==13||
  c.totals.some(n=>!Number.isSafeInteger(n)||n<0)||c.stats.some(n=>!Number.isSafeInteger(n))||
  c.totals.reduce((s,n)=>s+n,0)!==c.stats[1]||c.stats[0]!==c.stats[1]+c.stats[2])throw Error('aggregate');
  return {month:c.month,totals:c.totals,stats:c.stats}
@@ -518,7 +586,7 @@ function planHero(v){
 }
 function planRow(name,value){return '<div class="costLine"><span>'+txt(name)+'</span><b>'+txt(value)+'</b></div>'}
 function costPanel(book,v){
- const c=estimateCosts(book,month),now=dateK().slice(0,7),current=month===now?c:estimateCosts(book,now);
+ const c=estimateCosts(book,month,overview?.rules),now=dateK().slice(0,7),current=month===now?c:estimateCosts(book,now,overview?.rules);
  const lines=c.sums.map((n,i)=>c.hits[i].length?'<details><summary>'+planRow(fixedNames[i]+' ›',won(n))+'</summary>'+items(c.hits[i])+'</details>':planRow(fixedNames[i],'미확인')).join('');
  let base='';
  if(v){
@@ -528,7 +596,7 @@ function costPanel(book,v){
    '<small>월세·연체분 일괄 납부를 제외한 부분 합계입니다. 이번 달 지출에 다시 더하지 않아요.</small></section>'
  }
  const signal=['MR2',now.replace('-',''),...current.stats].join(',');
- return '<div class="grid planGrid">'+planHero(v)+'<section class="box"><h2>'+month+' 고정비</h2><strong class="planNumber">'+(c.hits.some(h=>h.length)?won(c.fixed):'확인된 내역 없음')+'</strong><small>장부에 반영된 개인 지출만 집계합니다. 항목을 눌러 거래를 확인하세요.</small>'+lines+
+ return '<div class="grid planGrid">'+planHero(v)+'<section class="box"><h2>'+month+' 고정비</h2><strong class="planNumber">'+(c.hits.some(h=>h.length)?won(c.fixed):'확인된 내역 없음')+'</strong><small>장부에 반영된 개인 지출만 집계합니다. 항목을 눌러 거래를 확인하세요.</small>'+(mode==='cloud'&&overview?'<button class="secondary wide" id="chooseRule">고정비 직접 지정</button>':'')+lines+
  '<small>은행 미분류 '+c.unclassified+'건 · 같은 달 같은 결제 수단과 상호의 환불을 차감합니다. 미확인은 납부액을 특정하지 못한 항목입니다.</small></section>'+base+
  '<section class="box"><h2>반복 지출 후보 '+c.maybe.length+'건</h2><p class="muted">최근 4개월 중 3개월 이상 비슷한 날짜에 한 번씩 결제한 곳을 금액과 관계없이 찾습니다. 후보는 고정비 합계에서 제외합니다.</p>'+
  (c.maybe.length?items(c.maybe):'<small>아직 확인할 후보가 없습니다.</small>')+'</section>'+
@@ -561,7 +629,7 @@ $('planSave').onclick=async()=>{
    if(!state.cloud)throw Error('missing');
    const old=state.cloud.forecast&&decodePlan(state.cloud.forecast);
    if(old&&[0,1,4,6].some(k=>v[k]<old[k]))throw Error('older');
-   const costs=costSnapshot(personalRows(records,state.cloud),dateK().slice(0,7));
+   const costs=costSnapshot(personalRows(records,state.cloud),dateK().slice(0,7),state.cloud.rules);
    if(state.cloud.forecast===raw&&JSON.stringify(costs)===JSON.stringify(state.cloud.costs))break;
    try{await summaryCommit(state,{...state.cloud,forecast:raw,costs},bearer);break}
    catch(e){if(i>=2||e.status!==412)throw e}
@@ -961,6 +1029,7 @@ $('vEnable').onclick=()=>{
 $('vRefresh').onclick=()=>{window.VisualLink.refresh();$('vReport').textContent='기기에서 확인 중…'};
 $('vDisable').onclick=()=>{window.VisualLink.stop();showVisual()};
 function closeBook(){
+ $('ruleList').close();$('ruleDetail').close();activeRule=null;
  $('planDialog').close();
  decision=null;reviewList=[];reviewMode='pending';$('reviewConfirm').close();
  for(const id of ['reviewItem','reviewEffect','reviewError'])$(id).textContent='';
@@ -1194,6 +1263,8 @@ $('prev').onclick=()=>{month=move(-1);render()};$('next').onclick=()=>{month=mov
 document.addEventListener('click',e=>{
  const b=e.target.closest('button');if(!b)return;
  if(b.classList.contains('cross')){if(!busy)b.closest('dialog').close();return}
+ if(b.id==='chooseRule'){ruleEditor();return}
+ if(b.dataset.costId){ruleDetail(b.dataset.costId);return}
  if(b.id==='openPlan'){showPlan();return}
  if(b.dataset.bank!==undefined){
   bankFilter=b.dataset.bank;filter='전체';tab=1;render();document.querySelector('.box.tall')?.scrollIntoView({block:'start'});return

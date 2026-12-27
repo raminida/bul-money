@@ -421,7 +421,26 @@ async function run(){
    const c=estimateCosts(personalRows(entries,null),'2024-03');
    return [c.sums,c.maybe.length,c.unclassified]
   });
-  assert.deepEqual(result,[[0,50000,19700,7710,4510,1200],1,1])
+  assert.deepEqual(result,[[0,50000,19700,7710,4510,1200,0],1,1])
+ });
+ await test('owner-defined fixed amounts, vendor rules, phone persistence and removal',async()=>{
+  const now=Date.now()-5000;
+  const snap=t=>({schema:1,web:true,asOf:t,checked:new Date(t+32400000).toISOString().slice(0,16).replace('T',' '),month:date().slice(0,7),
+   accounts:[{label:'가상은행',amount:1100}],payments:[],totals:{[date().slice(0,7)]:0}});
+  await pairRow(1,'가상정기상점',13400);await pairRow(2,'가상정기상점',15000);
+  const mobile=await client(true,snap(now)),web=await client(),p=web.p;
+  await p.click('nav [data-page="4"]');
+  const set=async(t,scope)=>{
+   await p.click('#chooseRule');await p.click('[data-cost-id="'+id(1)+'"]');
+   await p.selectOption('#ruleKind',t);await p.selectOption('#ruleRange',scope);await p.click('#ruleSave');
+   await p.waitForSelector('#ruleDetail',{state:'hidden'})
+  };
+  await set('5','2');assert.equal(await p.innerText('.planNumber'),'13,400원');
+  await set('3','1');assert.equal(await p.innerText('.planNumber'),'28,400원');
+  await mobile.p.evaluate(v=>window.mockOverview=v,snap(now+3000));await refresh(mobile);
+  await mobile.p.click('nav [data-page="4"]');assert.equal(await mobile.p.innerText('.planNumber'),'28,400원');
+  await refresh(web);await set('8','0');assert.equal(await p.innerText('.planNumber'),'확인된 내역 없음');
+  assert((await list()).every(d=>d.fields.cat.stringValue==='기타'))
  });
  await test('owner rules, malformed amount and unauthenticated access',async()=>{
   await seed(1);const dest=collection+'/'+id(1);
