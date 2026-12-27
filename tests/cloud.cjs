@@ -318,6 +318,62 @@ async function run(){
   await p.click('nav [data-page="2"]');assert.equal(await p.locator('.slot b').first().innerText(),'400원');
   await p.click('nav [data-page="3"]');assert.match(await p.innerText('#content'),/아파트 월세/);assert.match(await p.innerText('#content'),/네이버페이 충전/)
  });
+ async function pairRow(i,name='시범라운지점',amount=4100,kind='지출',day=date()){
+  const d=fake(i);
+  d.fields.merchant.stringValue=name;d.fields.date.stringValue=day;d.fields.amount.integerValue=String(amount);
+  d.fields.kind.stringValue=kind;if(kind==='이체')d.fields.cat.stringValue=kind;
+  assert.equal((await api(collection+'?documentId='+id(i),'POST',JSON.stringify(d))).status,200)
+ }
+ async function decide(p,selector){
+  await p.click(selector);await p.click('#reviewYes');await p.waitForFunction(()=>!busy)
+ }
+ await test('review without mutation, explicit exclusion, stale peer, cross-client restore',async()=>{
+  await pairRow(1);await pairRow(2,'시범 라운지');
+  const a=await client(),b=await client(true);
+  for(const {p,fx} of [a,b]){
+   assert.equal(await p.innerText('.hero strong'),'8,200원');await p.click('.reviewBar');
+   assert.equal(await p.locator('.reviewGroup').count(),1);
+   assert.equal(fx.writes,0)
+  }
+  await a.p.click('[data-target="1"]');await a.p.click('#reviewCancel');assert.equal(a.fx.writes,0);
+  await decide(a.p,'[data-target="1"]');
+  assert.equal(await a.p.isVisible('#reviewConfirm'),false,await a.p.textContent('#reviewError'));
+  await decide(b.p,'[data-target="0"]');
+  assert(await b.p.innerText('#reviewError'));await b.p.click('#reviewCancel');
+  const docs=await list();assert.equal(docs.length,2);
+  assert.deepEqual(docs.map(d=>d.fields.cat.stringValue).sort(),['기타','제외·기타']);
+  await refresh(b);await b.p.click('nav [data-page="0"]');
+  assert.equal(await b.p.innerText('.hero strong'),'4,100원');
+  await b.p.click('.reviewBar');await b.p.click('[data-review-mode="out"]');await decide(b.p,'[data-target="0"]');
+  await refresh(a);await a.p.click('nav [data-page="0"]');
+  assert.equal(await a.p.innerText('.hero strong'),'8,200원');
+  assert((await list()).every(d=>d.fields.cat.stringValue==='기타'))
+ });
+ await test('review triplicate, network loss, legitimate repeats, new copy after review',async()=>{
+  for(let i=1;i<=3;i++)await pairRow(i);
+  const {p,fx}=await client(true);await p.setViewportSize({width:360,height:760});await p.click('.reviewBar');
+  assert.equal(await p.locator('.reviewLine').count(),3);
+  assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  fx.offline=true;await decide(p,'[data-target="2"]');assert(await p.innerText('#reviewError'));
+  assert((await list()).every(d=>d.fields.cat.stringValue==='기타'));
+  fx.offline=false;await p.click('#reviewCancel');await decide(p,'[data-target="2"]');
+  assert.equal(await p.locator('.reviewLine').count(),2);
+  await decide(p,'.reviewGroup .link');assert.equal(await p.locator('.reviewLine').count(),0);
+  await p.click('[data-review-mode="ok"]');assert.equal(await p.locator('.reviewLine').count(),2);
+  await pairRow(4);await refresh({p});await p.click('[data-review-mode="pending"]');
+  assert.equal(await p.locator('.reviewLine').count(),3);
+  await p.click('[data-review-mode="ok"]');await decide(p,'[data-decide="0"]');
+  assert.equal(await p.locator('.reviewLine').count(),1)
+ });
+ await test('review all months, no matching by amount alone or transfers, no cross-date pair',async()=>{
+  await pairRow(1);await pairRow(2,'시범라운지점',4100,'이체');await pairRow(3,'시범라운지점',4100,'환불');
+  await pairRow(4,'다른가게');await pairRow(5,'시범라운지점',4200);
+  await pairRow(6,'시범라운지점',4100,'지출','2023-01-02');
+  const {p}=await client();await p.click('nav [data-page="1"]');await p.click('.reviewBar');
+  assert.equal(await p.locator('.reviewGroup').count(),0);
+  await pairRow(7,'(주)시범 라운지점',4100,'지출','2023-01-02');await refresh({p});
+  assert.equal(await p.locator('.reviewGroup').count(),1);assert.match(await p.innerText('.reviewGroup'),/2023-01-02/)
+ });
  await test('owner rules, malformed amount and unauthenticated access',async()=>{
   await seed(1);const dest=collection+'/'+id(1);
   for(const who of [null,'anotherSyntheticUser'])for(const method of ['GET','DELETE','PATCH'])

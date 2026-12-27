@@ -46,6 +46,25 @@ const {chromium}=require("playwright"),path=require("path"),assert=require("asse
  await page.fill('#merchant','시범거래');await click('#submit');await page.waitForSelector('#editor',{state:'hidden'});
  await click('nav [data-page="1"]');assert.equal(await page.locator('.item').count(),7);
  await click('#openImport');await page.screenshot({path:path.join(process.env.TEMP||'/tmp','bul-paste-'+width+'.png')});
+ await click('#importDialog .cross');
+ await click('nav [data-page="0"]');
+ const before=await page.innerText('.hero strong');
+ page.on('dialog',d=>d.accept());
+ for(let j=0;j<2;j++){
+  await click('#create');await page.fill('#amount','7123');await page.fill('#merchant','가상 공방');
+  await page.selectOption('#kind','지출');await click('#submit');await page.waitForSelector('#editor',{state:'hidden'})
+ }
+ await click('.reviewBar');assert.equal(await page.locator('.reviewLine').count(),2);
+ await page.screenshot({path:path.join(process.env.TEMP||'/tmp','bul-review-'+width+'.png')});
+ await click('[data-target="1"]');await click('#reviewYes');await page.waitForSelector('#reviewConfirm',{state:'hidden'});
+ assert(!await page.evaluate(()=>localStorage.getItem('bul-money.v1').includes('가상 공방')));
+ await page.reload();await click('#connect');await click('summary');await page.fill('#devicePass','local-test-sample');await click('#device');await page.locator('#settings').waitFor({state:'hidden'});
+ const val=v=>Number(v.replace(/[^0-9-]/g,''));
+ assert.equal(val(await page.innerText('.hero strong')),val(before)+7123);
+ await click('.reviewBar');await click('[data-review-mode="out"]');
+ assert.equal(await page.locator('.reviewLine').count(),1);await click('[data-target="0"]');await click('#reviewYes');
+ await page.waitForSelector('#reviewConfirm',{state:'hidden'});await click('nav [data-page="0"]');
+ assert.equal(val(await page.innerText('.hero strong')),val(before)+14246);
  assert.deepStrictEqual(errors,[]);
  console.log(width,'passed')
  }

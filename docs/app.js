@@ -43,7 +43,112 @@ function ledgerView(r){
  return r
 }
 const owing=a=>total(a,'대납')-total(a,'정산 입금')-total(a,'대납 환불');
-function valid(r){return /^[a-f0-9]{32}$/.test(r.id)&&types.includes(r.kind)&&Number.isSafeInteger(r.amount)&&r.amount>=1&&r.amount<=999999999999&&methods.includes(r.source)&&typeof r.merchant==='string'&&r.merchant.length<=48&&r.merchant.trim().length&&/^\d{4}-\d{2}-\d{2}$/.test(r.date)&&!isNaN(Date.parse(r.date))&&new Date(r.date).toISOString().startsWith(r.date)&&(cats[r.kind]||[r.kind]).includes(r.cat)&&Number.isSafeInteger(r.created)}
+// Preserve entry identity and the original category across reviews and reimports.
+const reviewFlag=r=>r.kind==='지출'&&typeof r.cat==='string'?(r.cat.startsWith('제외·')?'out':r.cat.startsWith('유지·')?'ok':''):'';
+const unflag=r=>reviewFlag(r)?{...r,cat:r.cat.slice(3)}:r;
+let reviewMode='pending',decision=null,reviewList=[];
+const nameKey=r=>r.merchant.normalize('NFKC').toLowerCase().replace(/주식회사|\(주\)/g,'').replace(/[^\p{L}\p{N}]/gu,'');
+function sameShop(x,y){
+ const a=nameKey(x),b=nameKey(y),n=Math.min(a.length,b.length);
+ if(!n)return false;
+ if(a===b)return true;
+ return n>=4&&n>=.7*Math.max(a.length,b.length)&&(a.startsWith(b)||b.startsWith(a))&&!/\d/.test((a.length>b.length?a:b).slice(n))
+}
+function reviewGroups(viewed){
+ const flags=new Map(records.map(r=>[r.id,reviewFlag(r)])),buckets=new Map(),pending=[],out=[],ok=[];
+ for(const r of viewed){
+  const flag=flags.get(r.id);
+  if(flag==='out'){out.push([r]);continue}
+  if(flag==='ok')ok.push([r]);
+  if(r.kind!=='지출')continue;
+  const key=r.date+'|'+r.amount;
+  if(!buckets.has(key))buckets.set(key,[]);
+  buckets.get(key).push(r)
+ }
+ for(const bucket of buckets.values()){
+  if(bucket.length<2)continue;
+  const sets=[];
+  for(const r of bucket.sort((x,y)=>nameKey(y).length-nameKey(x).length||x.id.localeCompare(y.id))){
+   const set=sets.find(g=>g.every(t=>sameShop(t,r)));
+   if(set)set.push(r);else sets.push([r])
+  }
+  for(const g of sets)if(g.length>1&&g.some(r=>!flags.get(r.id)))pending.push(g)
+ }
+ for(const groups of [pending,out,ok])groups.sort((x,y)=>y[0].date.localeCompare(x[0].date));
+ return {pending,out,ok,flags}
+}
+function reviewPanel(groups){
+ const titles={pending:'확인 필요',out:'제외됨',ok:'정상'};
+ reviewList=groups[reviewMode];
+ const tabs=Object.keys(titles).map(k=>'<button data-review-mode="'+k+'" aria-pressed="'+(reviewMode===k)+'">'+titles[k]+' '+groups[k].length+(k==='pending'?'묶음':'건')+'</button>').join('');
+ const panels=reviewList.map((g,i)=>{
+  const check=reviewMode==='pending',r=g[0];
+  const rows=g.map((t,j)=>{
+   const label=check?'이 건 제외':reviewMode==='out'?'복원':'다시 검토';
+   return '<div class="reviewLine"><div><b>'+txt(t.merchant)+'</b><small>'+(check?(j+1)+'번 · ':'')+txt(cardOf(t)||t.source)+' · '+txt(displayCat(t))+(check&&groups.flags.get(t.id)==='ok'?' · 정상 확인함':'')+'</small></div><button class="secondary" data-decide="'+i+'" data-target="'+j+'">'+label+'</button></div>'
+  }).join('');
+  return '<article class="box reviewGroup"><div class="row"><b>'+r.date+'</b><strong>'+won(r.amount)+(check?' × '+g.length:'')+'</strong></div>'+rows+(check?'<button class="link" data-decide="'+i+'">모두 정상 결제</button>':'')+'</article>'
+ }).join('');
+ const info=reviewMode==='pending'?'날짜와 금액이 같고 상호가 같거나 일부만 짧게 표시된 개인 지출입니다. 결제 시각은 확인할 수 없어요. 카드 승인 내역과 비교해 주세요.':reviewMode==='out'?'제외한 지출 합계 '+won(groups.out.reduce((s,[r])=>s+r.amount,0))+' · 복원하면 해당 월 지출에 다시 더해요.':'각각 결제한 것으로 확인한 거래입니다. 다시 검토해도 금액은 바뀌지 않아요.';
+ return '<section class="reviewPanel"><div class="row"><h2>중복 검토 · 전체 기간</h2><button class="link" data-page="1">거래 내역 ›</button></div><div class="reviewTabs">'+tabs+'</div><p>'+info+'</p>'+(mode==='cloud'?'<small>처음 저장하기 전에 휴대폰 앱도 1.9.0 이상으로 업데이트해 주세요. 이전 버전에서는 검토한 장부를 읽지 못할 수 있어요.</small>':'')+'<div class="reviewGrid">'+(panels||empty('해당 거래가 없어요','다른 검토 상태도 확인해 보세요.'))+'</div></section>'
+}
+function askReview(b){
+ if(busy){report('동기화가 끝나면 다시 눌러 주세요.');return}
+ const group=reviewList[+b.dataset.decide],target=b.dataset.target;
+ if(!group||!mode||tab!==4)return;
+ const rows=group.map(t=>records.find(r=>r.id===t.id)),selected=target===undefined?null:rows[+target];
+ if(rows.some(r=>!r||r.kind!=='지출'))return;
+ const flag=reviewMode==='pending'?(selected?'out':'ok'):'';
+ if(flag==='out'&&rows.length<2)return;
+ decision={rows,selected,flag,g:generation};
+ const restore=reviewMode==='out',r=selected||rows[0];
+ $('reviewTitle').textContent=flag==='out'?'이 한 건을 지출에서 제외할까요?':flag==='ok'?'모두 실제 결제인가요?':restore?'지출에 다시 포함할까요?':'정상 표시를 해제할까요?';
+ $('reviewItem').textContent=r.date+' · '+(flag==='out'?(+target+1)+'번 · ':'')+r.merchant+' · '+(selected?(cardOf(r)||r.source):rows.length+'건')+' · '+won(r.amount);
+ $('reviewEffect').textContent=(flag==='out'?'해당 월 지출이 '+won(r.amount)+' 줄어듭니다. 나머지 '+(rows.length-1)+'건은 유지합니다.':restore?'해당 월 지출이 '+won(r.amount)+' 늘어납니다.':'지출 합계는 그대로입니다.')+' 원본 가계부와 카드 승인 내역은 변경하지 않습니다.';
+ $('reviewYes').textContent=flag==='out'?'지출에서 제외':flag==='ok'?'모두 정상':restore?'복원':'다시 검토';
+ $('reviewError').textContent='';$('reviewConfirm').showModal()
+}
+async function saveReview(){
+ if(busy||!decision||decision.g!==generation||!mode)return;
+ const {rows,selected,flag,g}=decision,button=$('reviewYes');
+ busy=true;button.disabled=true;$('reviewCancel').disabled=true;
+ try{
+  const changed=new Map(),list=mode==='local'?await localData():records;
+  for(const old of rows){
+   const current=list.find(t=>t.id===old.id);
+   if(!current||current.version!==old.version||entryKeys.some(k=>current[k]!==old[k]))throw Object.assign(Error(),{status:412});
+   const cat=selected&&selected.id!==old.id?old.cat:(flag==='out'?'제외·':flag==='ok'?'유지·':'')+unflag(old).cat;
+   changed.set(old.id,{...old,cat})
+  }
+  if(g!==generation)return;
+  if(mode==='cloud'){
+   // Guard retained rows atomically so two clients cannot exclude opposite copies.
+   const path=decodeURIComponent(new URL(auth.uri).pathname.slice(4))+'/';
+   const writes=rows.map(r=>({update:{name:path+r.id,fields:{cat:{stringValue:changed.get(r.id).cat}}},updateMask:{fieldPaths:['cat']},currentDocument:{updateTime:r.version}}));
+   const bearer=await token();
+   if(g!==generation)return;
+   const result=await request(base.slice(0,-'/users/'.length)+':commit','POST',{writes},bearer);
+   if(result?.writeResults?.length!==rows.length)incomplete();
+   rows.forEach((r,i)=>{
+    const v=result.writeResults[i].updateTime;
+    if(!Number.isFinite(Date.parse(v)))incomplete();
+    changed.get(r.id).version=v
+   })
+  }
+  const next=list.map(r=>changed.get(r.id)||r);
+  if(mode==='local')await persist(next);
+  if(g!==generation)return;
+  records=next;decision=null;$('reviewConfirm').close();render();
+  report(flag==='out'?'지출에서 1건 제외했어요. 제외됨에서 복원할 수 있어요.':'검토 결과를 저장했어요.')
+ }catch(e){
+  if(g===generation)$('reviewError').textContent=error(e)+' 저장 여부를 확인하려면 창을 닫고 동기화해 주세요.'
+ }finally{busy=false;button.disabled=false;$('reviewCancel').disabled=false}
+}
+$('reviewCancel').onclick=()=>$('reviewConfirm').close();
+$('reviewConfirm').oncancel=e=>{if(busy)e.preventDefault()};
+$('reviewConfirm').onclose=()=>{decision=null};
+$('reviewYes').onclick=saveReview;
+function valid(r){return /^[a-f0-9]{32}$/.test(r.id)&&types.includes(r.kind)&&Number.isSafeInteger(r.amount)&&r.amount>=1&&r.amount<=999999999999&&methods.includes(r.source)&&typeof r.merchant==='string'&&r.merchant.length<=48&&r.merchant.trim().length&&/^\d{4}-\d{2}-\d{2}$/.test(r.date)&&!isNaN(Date.parse(r.date))&&new Date(r.date).toISOString().startsWith(r.date)&&(cats[r.kind]||[r.kind]).includes(unflag(r).cat)&&Number.isSafeInteger(r.created)}
 function move(n){const d=new Date(month+'-01T00:00:00Z');d.setUTCMonth(d.getUTCMonth()+n);return d.toISOString().slice(0,7)}
 function nav(t){bankFilter='';tab=t;cardFilter='';filter='전체';render();window.scrollTo(0,0)}
 function slot(i,label,amount){return '<div class="slot"><div class="label">'+icon(i)+txt(label)+'</div><b>'+won(amount)+'</b></div>'}
@@ -299,13 +404,14 @@ function cards(a,detail=false){
  else for(const r of a)if(cardOf(r)&&['대납','지출','환불','대납 환불'].includes(r.kind))add(cardOf(r),outKind(r.kind)?r.amount:-r.amount);
  const groups=[...sums].sort((a,b)=>b[1]-a[1]),sum=groups.reduce((n,g)=>n+g[1],0);
  const rows=a.filter(r=>!!cardOf(r)&&['대납','지출','환불','대납 환불'].includes(r.kind));
- const gap=snapshot?overview.payments.length-rows.filter(r=>matchedCards.has(r.id)).length:0;
+ const excluded=records.filter(r=>reviewFlag(r)==='out'&&r.date.startsWith(month)&&!isBank(r.source));
+ const gap=snapshot?overview.payments.length-[...rows,...excluded].filter(r=>matchedCards.has(r.id)).length:0;
  if(!sums.has(cardFilter))cardFilter='';
  const heading='<div class="row"><h2>카드별 이용액</h2>'+(groups.length?'<b>'+won(sum)+'</b>':'')+'</div>';
  const body=groups.map(([k,n],i)=>'<button class="cardLine" data-card="'+txt(k)+'"><span class="paymentMark p'+(i%3)+'">'+icon(1,20)+'</span><span>'+txt(k)+'</span><b>'+won(n)+'</b><span aria-hidden="true">›</span></button>').join('');
  const unknown=a.filter(r=>outKind(r.kind)&&!cardOf(r)&&['기타','네이버페이','카카오페이'].includes(r.source)).length;
  const info=(webTotal?'비주얼 웹 카드 이용액 · 대납 포함':'장부에서 카드가 확인된 거래 · 대납 포함')+(snapshot?'<br>비주얼 카드명 확인 '+txt((overview.cardChecked??overview.checked)||'대기 중')+(overview.retained?' · 기존 '+overview.retained+'건 보존':''):'')+
- (unknown?'<br>결제 수단 확인 필요 '+unknown+'건':'');
+ (webTotal&&excluded.length?'<br>카드 합계는 비주얼 원본입니다. 지출에서 제외한 거래도 포함될 수 있어요.':'')+(unknown?'<br>결제 수단 확인 필요 '+unknown+'건':'');
  return '<section class="box cards">'+heading+(body||'<p class="muted">카드가 확인된 거래가 없어요.</p>')+'<small>'+info+'</small>'+
  (gap>0?'<p class="cardGap">비주얼 내역 중 장부와 미연결 '+gap+'건 · '+(webTotal?'카드 합계에만 반영했어요.':'카드 합계에서 제외했어요.')+'</p>':'')+
  (detail&&groups.length?'<div class="row detailHead"><h3>'+txt(cardFilter||'카드 전체')+' · 장부 내역</h3>'+(cardFilter?'<button class="link" data-card="">전체 보기</button>':'')+'</div>'+items(rows.filter(r=>!cardFilter||cardOf(r)===cardFilter)):'')+'</section>'
@@ -316,10 +422,11 @@ function render(){
  $('connect').querySelector('span').textContent=mode==='cloud'?'내 계정':mode?'기기 모드':'계정 연결';
  $('month').textContent=month.slice(0,4)+'년 '+Number(month.slice(5))+'월';
  const clubIds=new Map((overview?.bankSeen||[]).filter(k=>groupLabels[k[32]]).map(k=>[k.slice(0,32),groupLabels[k[32]]]));
- const viewed=records.map(r=>clubIds.has(r.id)?{...r,kind:'이체',cat:'이체',merchant:clubIds.get(r.id),source:'기타'}:ledgerView(r));
+ const viewed=records.map(r=>clubIds.has(r.id)?{...r,kind:'이체',cat:'이체',merchant:clubIds.get(r.id),source:'기타'}:ledgerView(unflag(r)));
  const grouped=viewed.filter(r=>groupCode(r)&&r.date.startsWith(month)).sort((x,y)=>y.date.localeCompare(x.date));
  if(filter==='모임통장'&&!grouped.length)filter='전체';
- const book=viewed.filter(r=>!groupCode(r));
+ const review=reviewGroups(viewed);
+ const book=viewed.filter(r=>!groupCode(r)&&review.flags.get(r.id)!=='out');
  const a=book.filter(r=>r.date.startsWith(month)).sort((x,y)=>y.date.localeCompare(x.date)||y.created-x.created);
  const income=total(a,'수입'),spend=monthValue(month,book)??0,all=book.filter(r=>r.date.slice(0,7)<=month);
  const previous=monthValue(move(-1),book),delta=spend-previous;
@@ -331,6 +438,8 @@ function render(){
  else if(syncTime)report('최근 동기화 '+syncTime+' · 불양TV 개인 장부');
  if(!window.VisualLink)showPC();
  const box=$('content');
+ if(tab===4){box.innerHTML=reviewPanel(review);return}
+ reviewList=[];
  if(tab===0)box.innerHTML='<div class="grid">'+hero+banks()+cards(a)+'<section class="box"><div class="row"><h2>최근 거래</h2><button class="link" data-page="1">모두 보기 ›</button></div>'+items(a.slice(0,5))+'</section></div>';
  if(tab===1){
  const current=bankFilter?a.filter(r=>r.source===bankFilter):a;
@@ -357,6 +466,10 @@ function render(){
  if(tab===3){
  const groups=[...new Set(a.map(displayCat))].map(c=>[c,expense(a.filter(r=>displayCat(r)===c))]).filter(x=>x[1]).sort((x,y)=>y[1]-x[1]);
  box.innerHTML='<div class="grid"><section class="box"><h2>분류별 지출</h2>'+(groups.map(([c,n])=>'<div class="catrow"><div class="row"><span>'+txt(c)+'</span><b>'+won(n)+'</b></div><div class="stripe"><div style="width:'+Math.min(100,Math.max(0,n*100/Math.max(1,spend)))+'%"></div></div></div>').join('')||empty('분류별 거래가 없어요','이체, 저축, 카드대금은 제외합니다.'))+'</section>'+chart(book)+'<section class="box"><h2>수입 구성</h2>'+cats['수입'].map(c=>slot(4,c,total(a.filter(r=>r.cat===c),'수입'))).join('')+'</section></div>'
+ }
+ if(mode&&(tab===1||((tab===0||tab===2)&&(review.pending.length||review.out.length)))){
+  const n=review.pending.length;
+  box.insertAdjacentHTML('afterbegin','<button class="reviewBar'+(n?' check':'')+'" data-page="4" data-show="'+(n?'pending':review.out.length?'out':'pending')+'"><span>중복 검토<small>전체 기간 · '+(n?'확인 전까지 지출에 포함':'제외한 거래 복원 가능')+'</small></span><span>확인 필요 '+n+'묶음'+(review.out.length?' · 제외 '+review.out.length+'건':'')+' ›</span></button>')
  }
 }
 
@@ -685,6 +798,8 @@ $('vEnable').onclick=()=>{
 $('vRefresh').onclick=()=>{window.VisualLink.refresh();$('vReport').textContent='기기에서 확인 중…'};
 $('vDisable').onclick=()=>{window.VisualLink.stop();showVisual()};
 function closeBook(){
+ decision=null;reviewList=[];reviewMode='pending';$('reviewConfirm').close();
+ for(const id of ['reviewItem','reviewEffect','reviewError'])$(id).textContent='';
  pcWaiting=pcResult="";phonePoll=webCheck=webRevision=0;overview=null;matchedCards.clear();cardFilter='';bankFilter='';filter='전체';summaryVersion++;summaryMessage='';
  $('resumePanel').hidden=true;retryOnResume=false;
  generation++;auth=null;vault=null;salt=null;mode='';records=[];active=null;syncTime='';tab=0;$('login').reset();$('form').reset();$('ident').textContent='';render()
@@ -919,9 +1034,12 @@ document.addEventListener('click',e=>{
   bankFilter=b.dataset.bank;filter='전체';tab=1;render();document.querySelector('.box.tall')?.scrollIntoView({block:'start'});return
  }
  if(b.dataset.card!==undefined){bankFilter='';cardFilter=b.dataset.card;tab=2;render();document.querySelector('.detailHead')?.scrollIntoView({block:'center'});return}
+ if(b.dataset.page==='4')reviewMode=b.dataset.show||'pending';
+ if(b.dataset.reviewMode){reviewMode=b.dataset.reviewMode;render();return}
+ if(b.dataset.decide!==undefined){askReview(b);return}
  if(b.dataset.page!==undefined)nav(+b.dataset.page);
  if(b.dataset.filter){filter=b.dataset.filter;render()}
- if(b.dataset.edit)edit(ledgerView(records.find(x=>x.id===b.dataset.edit)))
+ if(b.dataset.edit)edit(ledgerView(unflag(records.find(x=>x.id===b.dataset.edit))))
 });
 document.addEventListener('visibilitychange',()=>{
  if(document.hidden||document.querySelector('dialog[open]'))return;
