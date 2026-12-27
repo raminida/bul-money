@@ -4,7 +4,7 @@ const apiKey='AIzaSyDAeXb7_I6_r1kT9KV4YiJQT693vkNcWfY', base='https://firestore.
 
 const $=s=>document.getElementById(s), txt=v=>String(v).replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));
 const won=n=>Math.round(n).toLocaleString('ko-KR')+'원', dateK=(ms=Date.now())=>new Date(ms+32400000).toISOString().slice(0,10);
-const labels=['한눈에','거래 내역','카드·정산','월간 분석'];
+const labels=['한눈에','거래 내역','카드·정산','월간 분석','수입 예측'];
 const types=['지출','수입','이체','카드대금','대납','정산 입금','환불','저축','가족 자금','대납 환불'];
 const methods=['신한카드','신한은행','토스뱅크','현대카드','카카오페이','네이버페이','현금','기타'];
 const cats={'수입':['유튜브','협찬','배당','이자','기타 수입'],'지출':['식비','쇼핑','생활','교통','주거','교육','보험','테니스','제작비','구독','기타'],'대납':['클럽 A','클럽 B','가족','기타 대납']};
@@ -95,7 +95,7 @@ function reviewPanel(groups){
 function askReview(b){
  if(busy){report('동기화가 끝나면 다시 눌러 주세요.');return}
  const group=reviewList[+b.dataset.decide],target=b.dataset.target;
- if(!group||!mode||tab!==4)return;
+ if(!group||!mode||tab!==5)return;
  const rows=group.map(t=>records.find(r=>r.id===t.id)),selected=target===undefined?null:rows[+target];
  if(rows.some(r=>!r||r.kind!=='지출'))return;
  const flag=reviewMode==='pending'?(selected?'out':'ok'):'';
@@ -197,6 +197,8 @@ function checkedSummary(input){
  const tag=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v)?v:'';
  const checkedTime=v=>typeof v==='string'&&/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(v)&&Number.isFinite(Date.parse(v.replace(' ','T')+':00+09:00'))?v:input.checked;
  const extra={};
+ if(input.forecast!==undefined){decodePlan(input.forecast);extra.forecast=input.forecast}
+ if(input.costs!==undefined)extra.costs=checkedCosts(input.costs);
  if(input.clubExcluded===true)extra.clubExcluded=true;
  if(input.bankSeen!==undefined){
   if(!Array.isArray(input.bankSeen)||input.bankSeen.length>1800||
@@ -320,6 +322,10 @@ async function exchangeSummary(a,local,g,seq,rows,details,movements){
   if(!next.reply&&cloud?.reply)next.reply=cloud.reply;
   const adds=await newCharges(a,next,cloud,details,rows);
   addMovements(a,next,cloud,movements,rows,adds);
+  if(cloud?.forecast){
+   next.forecast=cloud.forecast;
+   next.costs=costSnapshot(personalRows([...rows,...adds.map(x=>x.row)],next),dateK().slice(0,7))
+  }
   if(!live())return;
   try{
    const result=await summaryCommit(state,next,bearer,adds.map(e=>e.write));
@@ -416,8 +422,164 @@ function cards(a,detail=false){
  (gap>0?'<p class="cardGap">비주얼 내역 중 장부와 미연결 '+gap+'건 · '+(webTotal?'카드 합계에만 반영했어요.':'카드 합계에서 제외했어요.')+'</p>':'')+
  (detail&&groups.length?'<div class="row detailHead"><h3>'+txt(cardFilter||'카드 전체')+' · 장부 내역</h3>'+(cardFilter?'<button class="link" data-card="">전체 보기</button>':'')+'</div>'+items(rows.filter(r=>!cardFilter||cardOf(r)===cardFilter)):'')+'</section>'
 }
+// Only aggregate numbers cross the Studio/ledger boundary. Dates are Korean calendar dates.
+const planDay=x=>String(x).replace(/^(\d{4})(\d\d)(\d\d).*$/,'$1-$2-$3');
+const planStamp=x=>planDay(x)+' '+String(x).slice(8,10)+':'+String(x).slice(10);
+const dayShift=(d,n)=>new Date(Date.parse(d+'T00:00:00Z')+86400000*n).toISOString().slice(0,10);
+function decodePlan(raw){
+ const bad=()=>{throw Error('invalid report')};
+ if(typeof raw!=='string'||raw.length>400||!/^BM2,(?:-?\d{1,13},){19}\d{1,13}$/.test(raw))bad();
+ const a=raw.split(',').slice(1).map(Number);
+ if(a.some((x,i)=>!Number.isSafeInteger(x)||x<(i===3?-1:0)))bad();
+ for(const i of [0,1,4,6,11]){
+  const d=planDay(a[i]);
+  if(String(a[i]).length!==([0,6].includes(i)?12:8)||!/^\d{4}-\d\d-\d\d$/.test(d)||dayShift(d,0)!==d||d>dateK())bad()
+ }
+ for(const i of [0,6])if(!/ (?:[01]\d|2[0-3]):[0-5]\d$/.test(planStamp(a[i])))bad();
+ if(planDay(a[1])>planDay(a[0])||planDay(a[4])>planDay(a[0])||planDay(a[11])>planDay(a[6])||
+  a.slice(7,11).some(x=>x>10000)||a[7]+a[8]>a[9]||!/^\d{4}(0[1-9]|1[0-2])$/.test(String(a[12]))||
+  a[13]<1||a[13]>12||a[13]>a[12]%100)bad();
+ return a
+}
+const fixedNames=['주거 월세','사무실 월세','관리비','보험료','통신비','구독·회비'];
+function costType(r){
+ const n=nameKey(r),cat=r.cat;
+ if(/일괄|연체|미납|지로건강보험공단|보험금|보험환급|해지환급/.test(n))return -1;
+ if(cat==='사무실 월세'||/사무실월세|사무실임대료/.test(n))return 1;
+ if(cat==='아파트 월세'||/아파트월세|주택월세|주거월세/.test(n))return 0;
+ if(/아파트관리비|주택관리비|공동관리비|^관리비|^apt관리비|사무실관리비/.test(n))return 2;
+ if(cat==='보험'||/손해보험|화재보험|생명보험|국민건강|건강보험료|보험료|삼성화재|^fb보험|^cm보험/.test(n))return 3;
+ if(/^(kt|skt|lguplus|엘지유플러스|에스케이텔레콤|케이티)(통신료|통신비|요금|자동납부|이동통신|휴대폰|인터넷|무선|유선|\d)*$|통신요금|휴대폰요금/.test(n))return 4;
+ if(cat==='구독'||/월정액|정기구독|멤버십|월회비|구독료|정기결제|와우회원/.test(n))return 5;
+ return -1
+}
+function estimateCosts(book,m){
+ const expenses=book.filter(r=>r.kind==='지출'&&r.date.slice(0,7)<=m);
+ const active=book.filter(r=>r.date.startsWith(m));
+ const freq=new Map(),key=r=>nameKey(r).replace(/(?:20\d\d)?(?:0?[1-9]|1[0-2])월(?:분)?$/,'');
+ const prior=Array.from({length:4},(_,i)=>{const d=new Date(m+'-01T00:00Z');d.setUTCMonth(d.getUTCMonth()-i);return d.toISOString().slice(0,7)});
+ for(const r of expenses){
+  const k=key(r),mo=r.date.slice(0,7);
+  if(!prior.includes(mo)||k.length<2)continue;
+  if(!freq.has(k))freq.set(k,new Map());
+  const months=freq.get(k);
+  if(!months.has(mo))months.set(mo,[]);
+  months.get(mo).push(Number(r.date.slice(-2)))
+ }
+ const sums=fixedNames.map(()=>0),hits=fixedNames.map(()=>[]),maybe=[],other=[],remaining=new Map();
+ for(const r of active.filter(t=>t.kind==='지출')){
+  const k=key(r),t=costType(r);
+  if(t>=0){
+   hits[t].push(r);sums[t]+=r.amount;
+   const id=r.source+'|'+k;
+   if(!remaining.has(id))remaining.set(id,[]);
+   remaining.get(id).push({t,left:r.amount});continue
+  }
+  other.push(r);
+  const months=freq.get(k),days=months?[...months.values()].flat():[];
+  const cyclic=months?.size>=3&&days.length===months.size&&Math.max(...days)-Math.min(...days)<=10;
+  if((cyclic&&!/페이|편의점|마트|토큰|충전|연체|지로건강보험공단/.test(k))||/월세|월납|정기납부/.test(k))maybe.push(r)
+ }
+ for(const r of active.filter(t=>t.kind==='환불')){
+  let n=r.amount;
+  for(const x of remaining.get(r.source+'|'+key(r))||[]){
+   const used=Math.min(x.left,n);
+   if(!used)continue;
+   x.left-=used;n-=used;sums[x.t]-=used;hits[x.t].push(r)
+  }
+  if(n)other.push({...r,amount:n})
+ }
+ const fixed=sums.reduce((v,n)=>v+n,0),spend=expense(active),unclassified=active.filter(pendingBank).length;
+ const parts=[['식비','편의점'],['쇼핑'],['테니스'],['제작비']].map(names=>expense(other.filter(r=>names.includes(displayCat(r)))));
+ const stats=[spend,fixed,spend-fixed,unclassified,maybe.length,...parts,sums[0],sums[1],sums[3],sums[4]];
+ return {m,sums,hits,maybe,stats,fixed,spend,unclassified}
+}
+function costSnapshot(book,m){
+ const c=estimateCosts(book,m);
+ return {month:m,totals:c.sums,stats:c.stats}
+}
+function checkedCosts(c){
+ if(!c||!/^\d{4}-(0[1-9]|1[0-2])$/.test(c.month)||!Array.isArray(c.totals)||c.totals.length!==6||!Array.isArray(c.stats)||c.stats.length!==13||
+ c.totals.some(n=>!Number.isSafeInteger(n)||n<0)||c.stats.some(n=>!Number.isSafeInteger(n))||
+ c.totals.reduce((s,n)=>s+n,0)!==c.stats[1]||c.stats[0]!==c.stats[1]+c.stats[2])throw Error('aggregate');
+ return {month:c.month,totals:c.totals,stats:c.stats}
+}
+function personalRows(rows,data){
+ const club=new Set((data?.bankSeen||[]).filter(k=>groupLabels[k[32]]).map(k=>k.slice(0,32)));
+ return rows.filter(r=>!club.has(r.id)&&reviewFlag(r)!=='out').map(r=>ledgerView(unflag(r))).filter(r=>!groupCode(r))
+}
+function planHero(v){
+ if(!v)return '<section class="box">'+empty('수익 보고서 대기 중','개인 장부에 저장된 최근 30일 수익을 여기에 표시합니다.')+'</section>';
+ const [checked,end,cur,prev,through,cum,up,n,last,n28,thisMonth,latest]=v,d=planDay(end),delta=cur-prev;
+ const stale=dayShift(planDay(checked),1)<dateK()||dayShift(d,4)<dateK();
+ const trend=prev<0?'직전 30일 미확인':(delta>=0?'+':'−')+won(Math.abs(delta))+(prev?' ('+(delta>=0?'+':'')+(100*delta/prev).toFixed(1)+'%)':'');
+ return '<section class="hero forecast"><div class="row"><span>최근 30일 예상 수익</span><span class="tag">'+(stale?'이전 보고서':'입금 전 추정')+'</span></div><strong>'+won(cur)+'</strong><span>'+dayShift(d,-29)+' ~ '+d+'</span><div class="metrics"><div><span>하루 평균</span><b>'+won(cur/30)+'</b></div><div><span>직전 30일 대비</span><b class="lime">'+trend+'</b></div></div><small>수익 조회 '+planStamp(checked)+' · 실제 수입과 잔액에 합산하지 않아요.</small></section>'+
+ '<section class="box forecastInfo"><h2>수익과 공개 추이</h2>'+planRow('직전 30일',prev<0?'미확인':won(prev))+planRow(planDay(through).slice(0,7)+' 누적 · '+Number(String(through).slice(-2))+'일까지',won(cum))+planRow('조회 전 7일 / 직전 7일',n+'편 / '+last+'편')+planRow('최근 28일 / '+Number(String(up).slice(4,6))+'월 공개',n28+'편 / '+thisMonth+'편')+'<small>최근 공개 '+planDay(latest)+' · 조회 '+planStamp(up)+'<br>일반 동영상 공개 기준입니다.</small></section>'
+}
+function planRow(name,value){return '<div class="costLine"><span>'+txt(name)+'</span><b>'+txt(value)+'</b></div>'}
+function costPanel(book,v){
+ const c=estimateCosts(book,month),now=dateK().slice(0,7),current=month===now?c:estimateCosts(book,now);
+ const lines=c.sums.map((n,i)=>c.hits[i].length?'<details><summary>'+planRow(fixedNames[i]+' ›',won(n))+'</summary>'+items(c.hits[i])+'</details>':planRow(fixedNames[i],'미확인')).join('');
+ let base='';
+ if(v){
+  const end=String(v[12]),n=v[13],avg=v.slice(14).reduce((x,y)=>x+y,0)/n;
+  base='<section class="box"><h2>과거 정기 지출 월평균</h2><strong class="planNumber">'+won(avg)+'</strong><small>'+end.slice(0,4)+'년 '+(Number(end.slice(4))-n+1)+'~'+Number(end.slice(4))+'월 · '+n+'개월</small>'+
+   ['관리비','기타 보험','국민건강','카드 보험','통신비','정기 결제 추정'].map((s,i)=>planRow(s,won(v[i+14]/n))).join('')+
+   '<small>월세·연체분 일괄 납부를 제외한 부분 합계입니다. 이번 달 지출에 다시 더하지 않아요.</small></section>'
+ }
+ const signal=['MR2',now.replace('-',''),...current.stats].join(',');
+ return '<div class="grid planGrid">'+planHero(v)+'<section class="box"><h2>'+month+' 고정비</h2><strong class="planNumber">'+(c.hits.some(h=>h.length)?won(c.fixed):'확인된 내역 없음')+'</strong><small>장부에 반영된 개인 지출만 집계합니다. 항목을 눌러 거래를 확인하세요.</small>'+lines+
+ '<small>은행 미분류 '+c.unclassified+'건 · 같은 달 같은 결제 수단과 상호의 환불을 차감합니다. 미확인은 납부액을 특정하지 못한 항목입니다.</small></section>'+base+
+ '<section class="box"><h2>반복 지출 후보 '+c.maybe.length+'건</h2><p class="muted">최근 4개월 중 3개월 이상 비슷한 날짜에 한 번씩 결제한 곳을 금액과 관계없이 찾습니다. 후보는 고정비 합계에서 제외합니다.</p>'+
+ (c.maybe.length?items(c.maybe):'<small>아직 확인할 후보가 없습니다.</small>')+'</section>'+
+ '<section class="box"><h2>보고서 연결</h2><p class="muted">최근 30일 수익은 조회일 기준입니다. 상단에서 월을 바꾸면 해당 월의 고정비를 볼 수 있어요.</p>'+
+ (mode==='cloud'&&!session?'<button class="secondary wide" id="openPlan">아침 보고서 반영</button><details class="planExport"><summary>프로젝트 분석용 집계</summary><small>이번 달 금액과 건수만 담았습니다.</small><code>'+signal+'</code></details>':'<small>PC에서 반영한 보고서를 개인 계정으로 불러옵니다.</small>')+'</section></div>'
+}
+function showPlan(){
+ if(mode!=='cloud'||session||busy)return;
+ $('planCode').value='';$('planState').textContent='';$('planSave').disabled=true;$('planDialog').showModal()
+}
+$('planCode').oninput=()=>{
+ $('planSave').disabled=true;
+ try{
+  const v=decodePlan($('planCode').value.trim());
+  $('planState').textContent=planDay(v[1])+'까지 30일 '+won(v[2])+' · 최근 7일 '+v[7]+'편 · 정기 지출 기준 '+v[13]+'개월';
+  $('planSave').disabled=busy
+ }catch{$('planState').textContent='보고서 형식과 날짜를 확인하세요.'}
+};
+$('planSave').onclick=async()=>{
+ if(busy||mode!=='cloud'||session)return;
+ const a=auth,g=generation,live=()=>auth===a&&generation===g&&mode==='cloud';
+ const raw=$('planCode').value.trim();
+ busy=true;$('planSave').disabled=true;$('planCode').disabled=true;$('planState').textContent='저장 중…';
+ try{
+  const v=decodePlan(raw),bearer=await token();
+  if(!live())return;
+  for(let i=0;i<3;i++){
+   const state=await summaryRead(a,bearer);
+   if(!live())return;
+   if(!state.cloud)throw Error('missing');
+   const old=state.cloud.forecast&&decodePlan(state.cloud.forecast);
+   if(old&&[0,1,4,6].some(k=>v[k]<old[k]))throw Error('older');
+   const costs=costSnapshot(personalRows(records,state.cloud),dateK().slice(0,7));
+   if(state.cloud.forecast===raw&&JSON.stringify(costs)===JSON.stringify(state.cloud.costs))break;
+   try{await summaryCommit(state,{...state.cloud,forecast:raw,costs},bearer);break}
+   catch(e){if(i>=2||e.status!==412)throw e}
+  }
+  if(!live())return;
+  const saved=(await summaryRead(a,bearer)).cloud;
+  if(!live())return;
+  if(saved?.forecast!==raw||!saved.costs)throw Error('readback');
+  overview=saved;$('planDialog').close();render();report('아침 보고서 반영 완료 · '+planStamp(v[0]))
+ }catch(e){
+  if(live())$('planState').textContent=e.message==='older'?'더 최근 보고서가 있어요. 저장하지 않았습니다.':e.message==='missing'?'휴대폰에서 먼저 비주얼 요약을 갱신하세요.':'저장 확인 실패 · 동기화 후 다시 확인해 주세요.'
+ }finally{busy=false;$('planCode').disabled=false;$('planSave').disabled=false}
+};
+$('planDialog').onclose=()=>{$('planCode').value='';$('planState').textContent=''};
+$('planDialog').oncancel=e=>{if(busy)e.preventDefault()};
+
 function render(){
- $('nav').innerHTML=labels.map((s,i)=>'<button data-page="'+i+'" class="'+(i===tab?'on':'')+'">'+icon(i)+s+'</button>').join('');
+ $('nav').innerHTML=labels.map((s,i)=>'<button data-page="'+i+'" class="'+(i===tab?'on':'')+'">'+(i===4?'<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18l6-7 4 4 8-10m-7 0h7v7"/></svg>':icon(i))+s+'</button>').join('');
  $('connect').className=mode==='cloud'?'live':'';
  $('connect').querySelector('span').textContent=mode==='cloud'?'내 계정':mode?'기기 모드':'계정 연결';
  $('month').textContent=month.slice(0,4)+'년 '+Number(month.slice(5))+'월';
@@ -438,8 +600,9 @@ function render(){
  else if(syncTime)report('최근 동기화 '+syncTime+' · 불양TV 개인 장부');
  if(!window.VisualLink)showPC();
  const box=$('content');
- if(tab===4){box.innerHTML=reviewPanel(review);return}
+ if(tab===5){box.innerHTML=reviewPanel(review);return}
  reviewList=[];
+ if(tab===4){box.innerHTML=costPanel(book,overview?.forecast?decodePlan(overview.forecast):null);return}
  if(tab===0)box.innerHTML='<div class="grid">'+hero+banks()+cards(a)+'<section class="box"><div class="row"><h2>최근 거래</h2><button class="link" data-page="1">모두 보기 ›</button></div>'+items(a.slice(0,5))+'</section></div>';
  if(tab===1){
  const current=bankFilter?a.filter(r=>r.source===bankFilter):a;
@@ -469,7 +632,7 @@ function render(){
  }
  if(mode&&(tab===1||((tab===0||tab===2)&&(review.pending.length||review.out.length)))){
   const n=review.pending.length;
-  box.insertAdjacentHTML('afterbegin','<button class="reviewBar'+(n?' check':'')+'" data-page="4" data-show="'+(n?'pending':review.out.length?'out':'pending')+'"><span>중복 검토<small>전체 기간 · '+(n?'확인 전까지 지출에 포함':'제외한 거래 복원 가능')+'</small></span><span>확인 필요 '+n+'묶음'+(review.out.length?' · 제외 '+review.out.length+'건':'')+' ›</span></button>')
+  box.insertAdjacentHTML('afterbegin','<button class="reviewBar'+(n?' check':'')+'" data-page="5" data-show="'+(n?'pending':review.out.length?'out':'pending')+'"><span>중복 검토<small>전체 기간 · '+(n?'확인 전까지 지출에 포함':'제외한 거래 복원 가능')+'</small></span><span>확인 필요 '+n+'묶음'+(review.out.length?' · 제외 '+review.out.length+'건':'')+' ›</span></button>')
  }
 }
 
@@ -798,6 +961,7 @@ $('vEnable').onclick=()=>{
 $('vRefresh').onclick=()=>{window.VisualLink.refresh();$('vReport').textContent='기기에서 확인 중…'};
 $('vDisable').onclick=()=>{window.VisualLink.stop();showVisual()};
 function closeBook(){
+ $('planDialog').close();
  decision=null;reviewList=[];reviewMode='pending';$('reviewConfirm').close();
  for(const id of ['reviewItem','reviewEffect','reviewError'])$(id).textContent='';
  pcWaiting=pcResult="";phonePoll=webCheck=webRevision=0;overview=null;matchedCards.clear();cardFilter='';bankFilter='';filter='전체';summaryVersion++;summaryMessage='';
@@ -1030,11 +1194,12 @@ $('prev').onclick=()=>{month=move(-1);render()};$('next').onclick=()=>{month=mov
 document.addEventListener('click',e=>{
  const b=e.target.closest('button');if(!b)return;
  if(b.classList.contains('cross')){if(!busy)b.closest('dialog').close();return}
+ if(b.id==='openPlan'){showPlan();return}
  if(b.dataset.bank!==undefined){
   bankFilter=b.dataset.bank;filter='전체';tab=1;render();document.querySelector('.box.tall')?.scrollIntoView({block:'start'});return
  }
  if(b.dataset.card!==undefined){bankFilter='';cardFilter=b.dataset.card;tab=2;render();document.querySelector('.detailHead')?.scrollIntoView({block:'center'});return}
- if(b.dataset.page==='4')reviewMode=b.dataset.show||'pending';
+ if(b.dataset.page==='5')reviewMode=b.dataset.show||'pending';
  if(b.dataset.reviewMode){reviewMode=b.dataset.reviewMode;render();return}
  if(b.dataset.decide!==undefined){askReview(b);return}
  if(b.dataset.page!==undefined)nav(+b.dataset.page);

@@ -374,6 +374,55 @@ async function run(){
   await pairRow(7,'(주)시범 라운지점',4100,'지출','2023-01-02');await refresh({p});
   assert.equal(await p.locator('.reviewGroup').count(),1);assert.match(await p.innerText('.reviewGroup'),/2023-01-02/)
  });
+ await test('forecast stays separate from cash and survives phone refresh, repeat import, outage and stale input',async()=>{
+  const month=date().slice(0,7),now=Date.now()-10000;
+  const data=t=>({schema:1,web:true,asOf:t,checked:new Date(t+32400000).toISOString().slice(0,16).replace('T',' '),month,
+   accounts:[{label:'가상은행',amount:800000}],payments:[],totals:{[month]:0}});
+  await pairRow(1,'가상아파트 관리비',214300);
+  const phone=await client(true,data(now)),web=await client(),p=web.p;
+  const code='BM2,202404080501,20240406,2415700,1400000,20240406,432100,202404080502,2,1,10,2,20240406,202403,3,600000,300000,240000,150000,120000,45000';
+  await p.click('nav [data-page="4"]');await p.click('#openPlan');
+  await p.fill('#planCode',code+',extra');assert(await p.isDisabled('#planSave'));
+  await p.fill('#planCode',code);web.fx.offline=true;await p.click('#planSave');await p.waitForFunction(()=>!busy);
+  assert.match(await p.textContent('#planState'),/실패/);
+  web.fx.offline=false;await p.click('#planSave');await p.waitForSelector('#planDialog',{state:'hidden'});
+  assert.equal(await p.innerText('.forecast strong'),'2,415,700원');
+  const get=async()=>JSON.parse((await (await api(summary)).json()).fields.payload.stringValue);
+  const r=await get();
+  assert.equal(r.costs.totals[2],214300);assert.equal(r.forecast,code);assert(!JSON.stringify(r).includes('가상아파트'));
+  const rev=r.rev;
+  await p.click('#openPlan');await p.fill('#planCode',code);await p.click('#planSave');await p.waitForFunction(()=>!busy);
+  assert.equal((await get()).rev,rev);
+  await p.click('#openPlan');await p.fill('#planCode',code.replace('080501','080500'));await p.click('#planSave');await p.waitForFunction(()=>!busy);
+  assert.match(await p.textContent('#planState'),/최근/);await p.keyboard.press('Escape');
+  await phone.p.evaluate(x=>window.mockOverview=x,data(now+5000));
+  await refresh(phone);assert.equal((await get()).forecast,code);assert.equal((await list()).length,1);
+  assert.equal(await phone.p.innerText('.bankTotal'),'800,000원');
+  assert.equal(await phone.p.innerText('.hero strong'),'214,300원');
+  assert.equal(await phone.p.innerText('.metrics .lime'),'0원');
+  await phone.p.click('nav [data-page="4"]');
+  assert.equal(await phone.p.innerText('.forecast strong'),'2,415,700원');
+  for(const width of [360,412,1280]){
+   await phone.p.setViewportSize({width,height:840});
+   assert(await phone.p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+   if(width===360)await phone.p.screenshot({path:path.join(os.tmpdir(),'bul-plan-360.png')})
+  }
+ });
+ await test('variable bills, repeating payees, partial refunds and excluded spending',async()=>{
+  const {p}=await client();
+  const result=await p.evaluate(()=>{
+   let i=0;
+   const bill=(merchant,amount,day='03-03',kind='지출',cat='기타')=>({id:String(++i),merchant,amount,date:'2024-'+day,kind,cat,source:'신한은행'});
+   const entries=[bill('예시아파트 관리비',20100),bill('예시아파트 관리비',400,'03-04','환불'),
+    bill('예시아파트 관리비',8000,'03-08','지출','제외·기타'),bill('관리비',9000,'03-03','대납'),bill('아파트 월세',3000,'03-03','이체','이체'),
+    bill('신청',50000,'03-02','지출','사무실 월세'),bill('지로_건강보험공단',900000,'03-04','지출','보험'),
+    bill('매일공방',2100,'01-05'),bill('매일공방',3200,'02-06'),bill('매일공방',2200,'03-04'),
+    bill('가상손해보험',7710),bill('KT',4510),bill('구독료',1200)];
+   const c=estimateCosts(personalRows(entries,null),'2024-03');
+   return [c.sums,c.maybe.length,c.unclassified]
+  });
+  assert.deepEqual(result,[[0,50000,19700,7710,4510,1200],1,1])
+ });
  await test('owner rules, malformed amount and unauthenticated access',async()=>{
   await seed(1);const dest=collection+'/'+id(1);
   for(const who of [null,'anotherSyntheticUser'])for(const method of ['GET','DELETE','PATCH'])

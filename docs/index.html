@@ -7,8 +7,8 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://identitytoolkit.googleapis.com https://firestore.googleapis.com https://securetoken.googleapis.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'">
 <title>불양TV · 내 돈 관리</title>
-<link rel="icon" href="./mark.svg"><link rel="stylesheet" href="./style.css?v=190web1">
-<script defer src="./app.js?v=190web1"></script>
+<link rel="icon" href="./mark.svg"><link rel="stylesheet" href="./style.css?v=200web1">
+<script defer src="./app.js?v=200web1"></script>
 </head>
 <body>
 <div id="shell">
@@ -25,7 +25,7 @@
 <button type="button" id="retryAccount" class="primary wide">다시 연결</button>
 <button type="button" id="forgetAccount" class="secondary wide">이 기기에서 로그아웃</button></div>
 <div id="content"></div>
-<footer>불양TV 머니 1.9.0 &nbsp; · &nbsp; <button id="help">사용 안내</button></footer>
+<footer>불양TV 머니 2.0.0 &nbsp; · &nbsp; <button id="help">사용 안내</button></footer>
 </main></div>
 <dialog id="importDialog" aria-labelledby="pasteTitle">
 <div class="row"><h2 id="pasteTitle">거래 문구 가져오기</h2><button type="button" class="cross" aria-label="닫기">×</button></div>
@@ -36,7 +36,7 @@
 <button type="button" class="primary wide" id="parse">거래 확인하기</button>
 </dialog>
 <dialog id="vSettings" aria-labelledby="vTitle">
-<div class="row"><h2 id="vTitle">비주얼 가계부 <small>1.9.0</small></h2><button type="button" class="cross" aria-label="닫기">×</button></div>
+<div class="row"><h2 id="vTitle">비주얼 가계부 <small>2.0.0</small></h2><button type="button" class="cross" aria-label="닫기">×</button></div>
 <div id="pcPanel" hidden>
 <div class="vPanel"><b id="pcState"></b><p id="pcMessage" role="status"></p><small id="pcChecked"></small></div>
 <button class="primary wide" id="pcSync" type="button">지금 동기화</button>
@@ -100,6 +100,12 @@
 <p>통장 잔액에서 은행을 누른 뒤 거래를 선택하면 구분과 분류를 수정할 수 있습니다. 본인 계좌 이동은 이체로, 월세와 페이 충전은 지출로 분류하세요. 충전할 때 지출에 넣었다면 같은 잔액으로 결제한 거래는 이체의 ‘충전금 사용’으로 분류해 주세요.</p>
 <p>④ 거래 문구를 붙여넣거나 안드로이드에서 텍스트 한 건을 불양TV 머니로 공유하세요. 자동으로 알림을 읽지 않습니다. 금액과 날짜를 확인하고 내용을 직접 적어 저장하세요.</p>
 <p>⑤ ‘수입’에는 실제로 받은 금액만 기록하세요. 유튜브 예상 수익과 투자 원금은 더하지 않습니다. 휴대폰에서 확인한 카드 연결 정보와 잔액은 개인 장부와 별도로 동기화합니다. 확인 시각을 참고하세요.</p></dialog>
+<dialog id="planDialog" aria-labelledby="planTitle">
+<div class="row"><h2 id="planTitle">아침 보고서 반영</h2><button type="button" class="cross" aria-label="닫기">×</button></div>
+<p>수익과 공개 편수, 고정비 요약만 본인 계정에 저장합니다. 실제 입금이나 지출 거래는 만들지 않아요.</p>
+<label>보고서 코드<textarea id="planCode" autocomplete="off" spellcheck="false" maxlength="400" rows="4"></textarea></label>
+<p id="planState" role="status"></p>
+<button type="button" id="planSave" class="primary wide" disabled>본인 계정에 반영</button></dialog>
 <dialog id="reviewConfirm" aria-labelledby="reviewTitle"><h2 id="reviewTitle"></h2>
 <p id="reviewItem"></p><p id="reviewEffect"></p><p id="reviewError" role="alert"></p>
 <div class="pair"><button id="reviewCancel" class="secondary">취소</button><button class="primary" id="reviewYes">확인</button></div></dialog>

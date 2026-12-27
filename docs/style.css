@@ -114,3 +114,13 @@
 .reviewGroup .link{width:100%;border-top:1px solid #e7ede9;border-radius:0;padding:12px 0 0}
 #reviewError{color:#a53124}#reviewConfirm p{word-break:keep-all}#reviewConfirm button{padding:12px 6px}
 @media(max-width:480px){.reviewTabs button{font-size:13px;padding:11px 2px}.reviewBar{padding:12px}.reviewBar small,.reviewBar span:last-child{font-size:12px}.reviewPanel h2{font-size:18px}.reviewGroup.box{padding:18px}}
+
+.planGrid .forecast{gap:14px;justify-content:center}.planGrid .forecast strong{font-size:clamp(31px,5vw,46px);margin:0}
+.planGrid .forecast .metrics{margin-top:2px;gap:12px;flex-wrap:wrap}.planGrid .forecast .metrics b{font-size:17px}
+.planGrid .box>small,.planGrid details small{display:block;color:#526a60;line-height:1.65;margin:9px 0;word-break:keep-all}
+.planGrid .box h2{margin:0 0 12px}.planNumber{display:block;font-size:26px;font-weight:850;color:#116247}
+.costLine{display:flex;justify-content:space-between;flex-wrap:wrap;align-items:center;gap:5px;padding:12px 0;border-bottom:1px solid #e5ece7;font-size:14px}
+.costLine b{font-size:15px}.planGrid summary{list-style:none;cursor:pointer;color:#09624b;font-weight:650;padding:0}.planGrid summary::-webkit-details-marker{display:none}.planGrid details{margin:0;padding:0;border:none}
+.planGrid .planExport summary{padding:14px 0}.planGrid code{font-size:12px;display:block;word-break:break-all}.planGrid .muted{word-break:keep-all;font-size:14px}
+#planCode{box-sizing:border-box;width:100%;padding:10px;border:1px solid #b2c8bb;border-radius:10px;overflow-wrap:anywhere;word-break:break-all}
+@media(max-width:760px){nav{gap:1px;padding-inline:3px}nav button{font-size:clamp(10px,3.05vw,12px);padding-inline:0} .planGrid .forecast .metrics b{font-size:14px}.planGrid .box{padding:19px}}
