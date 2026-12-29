@@ -7,8 +7,8 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://identitytoolkit.googleapis.com https://firestore.googleapis.com https://securetoken.googleapis.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'">
 <title>불양TV · 내 돈 관리</title>
-<link rel="icon" href="./mark.svg"><link rel="stylesheet" href="./style.css?v=202web1">
-<script defer src="./app.js?v=202web1"></script>
+<link rel="icon" href="./mark.svg"><link rel="stylesheet" href="./style.css?v=211web1">
+<script defer src="./app.js?v=211web1"></script>
 </head>
 <body>
 <div id="shell">
@@ -25,8 +25,17 @@
 <button type="button" id="retryAccount" class="primary wide">다시 연결</button>
 <button type="button" id="forgetAccount" class="secondary wide">이 기기에서 로그아웃</button></div>
 <div id="content"></div>
-<footer>불양TV 머니 2.0.2 &nbsp; · &nbsp; <button id="help">사용 안내</button></footer>
+<footer>불양TV 머니 2.1.1 &nbsp; · &nbsp; <button id="help">사용 안내</button></footer>
 </main></div>
+<dialog id="balanceDialog" aria-labelledby="balanceTitle">
+<form id="balanceForm">
+<div class="row"><h2 id="balanceTitle">기준 잔액 설정</h2><button type="button" class="cross" aria-label="닫기">×</button></div>
+<p class="muted">은행 앱에 표시된 지금 잔액을 입력하세요. 이전 거래는 이미 포함된 것으로 보고 이후 장부 입출금만 계산해요.</p>
+<label>현재 잔액(원)<input id="balanceAmount" inputmode="numeric" maxlength="17" required autocomplete="off" placeholder="0"></label>
+<p class="muted">새 비주얼 잔액이 와도 이 기준을 유지해요. 카드대금은 잔액에서만 빼고 월간 지출에는 더하지 않아요.</p>
+<p id="balanceError" role="alert"></p>
+<button class="primary wide" id="balanceSave" type="submit">지금 잔액으로 설정</button>
+</form></dialog>
 <dialog id="importDialog" aria-labelledby="pasteTitle">
 <div class="row"><h2 id="pasteTitle">거래 문구 가져오기</h2><button type="button" class="cross" aria-label="닫기">×</button></div>
 <p class="muted">금융 앱에서 복사한 거래 한 건을 붙여넣으세요. 인증번호, 비밀번호, 계좌·카드번호는 빼 주세요.</p>
@@ -36,7 +45,7 @@
 <button type="button" class="primary wide" id="parse">거래 확인하기</button>
 </dialog>
 <dialog id="vSettings" aria-labelledby="vTitle">
-<div class="row"><h2 id="vTitle">비주얼 가계부 <small>2.0.2</small></h2><button type="button" class="cross" aria-label="닫기">×</button></div>
+<div class="row"><h2 id="vTitle">비주얼 가계부 <small>2.1.1</small></h2><button type="button" class="cross" aria-label="닫기">×</button></div>
 <div id="pcPanel" hidden>
 <div class="vPanel"><b id="pcState"></b><p id="pcMessage" role="status"></p><small id="pcChecked"></small></div>
 <button class="primary wide" id="pcSync" type="button">지금 동기화</button>

@@ -215,6 +215,7 @@ function checkedSummary(input){
  const tag=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v)?v:'';
  const checkedTime=v=>typeof v==='string'&&/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(v)&&Number.isFinite(Date.parse(v.replace(' ','T')+':00+09:00'))?v:input.checked;
  const extra={};
+ if(input.balances!==undefined)extra.balances=cleanBalances(input.balances);
  if(input.bankKeys!==undefined)extra.bankKeys=checkedBankMap(input.bankKeys,false);
  if(input.bankRules!==undefined)extra.bankRules=checkedBankMap(input.bankRules,true);
  if(input.rules!==undefined)extra.rules=cleanRules(input.rules);
@@ -360,8 +361,9 @@ async function exchangeSummary(a,local,g,seq,rows,details,movements){
  for(let attempt=0;attempt<2&&live();attempt++){
   const state=await summaryRead(a,bearer),cloud=state.cloud;
   if(!live())return;
-  if(!local||!a.device||(cloud&&local.asOf<=cloud.asOf))return cloud;
+  if(!local||!a.device||(cloud&&local.asOf<=cloud.asOf))return preserveBalances(a,state,bearer,live);
   const next=mergeCards(local,cloud);
+  if(cloud?.balances||overview?.balances)next.balances=cloud?.balances||overview.balances;
   if(cloud?.request&&cloud.request.id!==next.reply&&Date.now()-cloud.request.at<120000)next.request=cloud.request;
   if(!next.reply&&cloud?.reply)next.reply=cloud.reply;
   const adds=await newCharges(a,next,cloud,details,rows);
@@ -388,7 +390,7 @@ async function readOverview(rows){
   try{
    const value=session.overview();
    if(value){const parsed=JSON.parse(value);local=checkedSummary(parsed);details=parsed.payments;movements=parsed.movements}
-   if(local&&(!data||local.asOf>data.asOf))data=local
+   if(local&&(!data||local.asOf>data.asOf))data=data?.balances?{...local,balances:data.balances}:local
   }catch{notice='기기 요약을 확인하지 못했어요.'}
  }
  try{
@@ -440,11 +442,126 @@ function bankLine(r){
  if(!isBank(r.label))return slot(6,r.label,r.amount);
  return '<button class="slot bankLine" data-bank="'+r.label+'" aria-label="'+r.label+' 거래 내역"><span class="label">'+icon(6)+r.label+'</span><b>'+won(r.amount)+'</b><span aria-hidden="true">›</span></button>'
 }
+// A checkpoint describes an observed balance, never an income or expense.
+function cleanBalances(data){
+ if(!data||typeof data!=='object'||Array.isArray(data))throw Error('balances');
+ const out={};
+ for(const [name,b] of Object.entries(data)){
+  if(!isBank(name)||!Number.isSafeInteger(b?.amount)||b.amount<0||b.amount>9999999999999||
+     !Number.isSafeInteger(b.at)||b.at<=0||b.at>Date.now()+300000||!Array.isArray(b.seen)||
+     b.seen.length>500||b.seen.some(id=>typeof id!=='string'||!/^[a-f0-9]{32}$/.test(id)))throw Error('balance');
+  out[name]={amount:b.amount,at:b.at,seen:[...new Set(b.seen)]}
+ }
+ return out
+}
+function flowOf(r,data){
+ const key=data.bankKeys?.[r.id];
+ if(sameBank(key,r.source))return key[1]==='o'?-1:1;
+ if(/^출금\s*·/.test(r.merchant))return -1;
+ if(/^입금\s*·/.test(r.merchant))return 1;
+ if(['카드대금','지출','저축','대납'].includes(r.kind))return -1;
+ if(['수입','정산 입금','환불','대납 환불'].includes(r.kind)||r.cat==='코트 환불')return 1;
+ return 0
+}
+function bankEstimate(name,b,rows,data,today=dateK()){
+ const day=dateK(b.at),seen=new Set(b.seen);
+ let amount=b.amount,count=0,unknown=0;
+ for(const r of rows){
+  if(r.source!==name||r.date<day||r.date>today||seen.has(r.id)||reviewFlag(r)==='out'||groupCode(r))continue;
+  seen.add(r.id);
+  if(r.date===day&&r.created<=b.at){
+   // A late all-day import has no intraday position relative to this checkpoint.
+   if(r.created===Date.parse(day+'T00:00:00Z'))unknown++;
+   continue
+  }
+  const sign=flowOf(r,data);
+  if(!sign){unknown++;continue}
+  amount+=sign*r.amount;count++
+ }
+ return {amount,count,unknown}
+}
+const kMinute=ms=>new Date(ms+32400000).toISOString().slice(0,16).replace('T',' ');
 function banks(){
- const list=overview?.accounts||[];
- return '<section class="box bank"><div class="row"><h2>통장 총잔액</h2><small>'+(list.length?list.length+'개 계좌':'')+'</small></div>'+
- (list.length?'<b class="bankTotal">'+won(list.reduce((s,r)=>s+r.amount,0))+'</b>'+list.map(bankLine).join('')+'<small>비주얼 가계부 · '+txt(overview.bankChecked||overview.checked)+' 확인<br>'+(overview.clubExcluded?'모임통장 잔액 제외<br>':'')+txt(summaryMessage||(overview.web?'비주얼 웹에서 확인한 잔액이에요.':'휴대폰에서 마지막으로 확인한 잔액이에요.'))+'</small>':
- '<p class="muted">'+txt(mode==='cloud'?(summaryMessage||'휴대폰에서 확인한 잔액이 아직 없어요.'):mode?'기기 모드에서는 통장 잔액을 불러오지 않아요.':'계정 연결 후 휴대폰에서 확인한 잔액을 볼 수 있어요.')+'</p>')+'</section>'
+ const data=overview,rows=data?personalRows(records,data):[],pins=data?.balances||{};
+ const list=(data?.accounts||[]).slice();
+ for(const label of Object.keys(pins))if(!list.some(r=>r.label===label))list.push({label});
+ if(!list.length)return '<section class="box bank"><h2>통장 총잔액</h2><p class="muted">'+txt(mode==='cloud'?(summaryMessage||'휴대폰에서 확인한 잔액이 아직 없어요.'):mode?'기기 모드에서는 통장 잔액을 불러오지 않아요.':'계정 연결 후 휴대폰에서 확인한 잔액을 볼 수 있어요.')+'</p></section>';
+ let sum=0,unknown=0;
+ const lines=list.map(r=>{
+  const label=r.label,b=pins[label],v=b?bankEstimate(label,b,rows,data):r;
+  sum+=v.amount;unknown+=v.unknown||0;
+  const note=b?'확인 '+kMinute(b.at)+' · 이후 '+v.count+'건'+(v.unknown?' · 확인 필요 '+v.unknown+'건':''):'비주얼 '+(data.bankChecked||data.checked);
+  return bankLine({label,amount:v.amount})+'<div class="balanceNote"><small>'+txt(note)+'</small>'+
+   (isBank(label)?'<button type="button" class="link" data-balance="'+label+'" aria-label="'+label+' 기준 잔액 설정">잔액 설정</button>':'')+'</div>'
+ }).join('');
+ return '<section class="box bank"><div class="row"><h2>통장 총잔액</h2><small>'+list.length+'개 계좌'+(Object.keys(pins).length?' · 장부 추정':'')+'</small></div><b class="bankTotal">'+won(sum)+'</b>'+lines+
+  (unknown?'<p class="balanceWarn">입출금 방향이나 시간이 불확실한 '+unknown+'건은 계산에서 뺐어요. 은행 잔액을 확인해 주세요.</p>':'')+
+  '<small>'+txt(summaryMessage||(Object.keys(pins).length?'확인 잔액에 이후 장부 입출금을 반영해요. 누락된 알림은 반영되지 않아요.':'비주얼 가계부에서 마지막으로 확인한 잔액이에요.'))+(data.clubExcluded?'<br>모임통장 잔액 제외':'')+'</small></section>'
+}
+let editingBalance=null;
+function openBalance(name){
+ if(busy||!isBank(name)||mode!=='cloud'||!overview)return;
+ editingBalance={name,prior:overview.balances?.[name]?.at};
+ $('balanceTitle').textContent=name+' 기준 잔액 설정';
+ $('balanceAmount').value='';$('balanceError').textContent='';
+ $('balanceDialog').showModal()
+}
+$('balanceDialog').oncancel=e=>{if(busy)e.preventDefault()};
+$('balanceDialog').onclose=()=>{editingBalance=null;$('balanceAmount').value=''};
+$('balanceForm').onsubmit=async e=>{
+ e.preventDefault();
+ if(!editingBalance||busy||mode!=='cloud')return;
+ const {name,prior}=editingBalance,a=auth,g=generation,raw=$('balanceAmount').value.trim();
+ const amount=Number(raw.replaceAll(',',''));
+ if(!/^(?:\d{1,13}|\d{1,3}(?:,\d{3}){1,4})$/.test(raw)||amount>9999999999999){
+  $('balanceError').textContent='현재 잔액을 원 단위 숫자로 입력해 주세요.';return
+ }
+ const at=Date.now();
+ busy=true;$('balanceSave').disabled=true;$('balanceError').textContent='';
+ try{
+  await reload();
+  if(g!==generation||a!==auth)return;
+  const bearer=await token(),state=await summaryRead(a,bearer),cloud=state.cloud;
+  if(g!==generation||a!==auth)return;
+  if(!cloud||summaryMessage||cloud.balances?.[name]?.at!==prior)throw Object.assign(Error(),{status:412});
+  const seen=records.filter(r=>r.date===dateK(at)&&r.created<=at&&r.source===name).map(r=>r.id);
+  const balances=cleanBalances({...cloud.balances,[name]:{amount,at,seen}});
+  const saved=await summaryCommit(state,{...cloud,balances},bearer);
+  if(g!==generation||a!==auth)return;
+  overview=saved.payload;summaryVersion++;$('balanceDialog').close();render();
+  await balanceCache(a,balances)
+ }catch(err){
+  if(g===generation)$('balanceError').textContent=err.status===412?'새 정보가 있어요. 창을 닫고 동기화한 뒤 다시 확인해 주세요.':'저장을 확인하지 못했어요. 동기화 후 잔액을 확인해 주세요.'
+ }finally{busy=false;$('balanceSave').disabled=false}
+};
+// Older phone snapshots omit new fields. Keep a recovery copy only with a remembered,
+// encrypted browser login, bound to that user and removed with that same login.
+async function balanceCache(a,value){
+ if(!a.saved||!browserVault)return;
+ try{
+  const old=await browserRecord();
+  if(a!==auth||old?.version!==a.saved)return;
+  const params={name:'AES-GCM',additionalData:encode.encode('balance-v1/'+a.uid)};
+  const prior=old.balance?cleanBalances(JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({...params,iv:old.balance.iv},old.key,old.balance.cipher)))):{};
+  if(!value)return prior;
+  if(bankNames.every(k=>(value[k]?.at||0)<=(prior[k]?.at||0)))return;
+  const iv=randomBytes(12),cipher=await crypto.subtle.encrypt({...params,iv},old.key,encode.encode(JSON.stringify(value)));
+  if(a===auth)await browserRecord({...old,balance:{iv,cipher}},a.saved)
+ }catch{ /* The cloud document is authoritative. */ }
+}
+async function preserveBalances(a,state,bearer,live){
+ const c=state.cloud;
+ if(!c||!live())return;
+ const local={...await balanceCache(a),...overview?.balances};
+ if(!live())return;
+ const missing=bankNames.filter(k=>local[k]&&!c.balances?.[k]);
+ if(missing.length){
+  const balances={...local,...c.balances};
+  const saved=await summaryCommit(state,{...c,balances},bearer);
+  return saved.payload
+ }
+ if(c.balances)await balanceCache(a,c.balances);
+ return c
 }
 function cards(a,detail=false){
  const snapshot=month===overview?.month;
@@ -1073,6 +1190,7 @@ $('vEnable').onclick=()=>{
 $('vRefresh').onclick=()=>{window.VisualLink.refresh();$('vReport').textContent='기기에서 확인 중…'};
 $('vDisable').onclick=()=>{window.VisualLink.stop();showVisual()};
 function closeBook(){
+ $('balanceDialog').close();editingBalance=null;$('balanceAmount').value='';
  $('ruleList').close();$('ruleDetail').close();activeRule=null;
  $('planDialog').close();
  decision=null;reviewList=[];reviewMode='pending';$('reviewConfirm').close();
@@ -1337,6 +1455,7 @@ document.addEventListener('click',e=>{
  if(b.id==='chooseRule'){ruleEditor();return}
  if(b.dataset.costId){ruleDetail(b.dataset.costId);return}
  if(b.id==='openPlan'){showPlan();return}
+ if(b.dataset.balance){openBalance(b.dataset.balance);return}
  if(b.dataset.bank!==undefined){
   bankFilter=b.dataset.bank;filter='전체';tab=1;render();document.querySelector('.box.tall')?.scrollIntoView({block:'start'});return
  }
@@ -1432,10 +1551,33 @@ window.reviewSharedText=data=>{
  catch{return false}
 };
 render();
+// Check one newest entry while viewing the ledger. A full sync also catches edits,
+// older imports and deletions. Never replace a partially entered search or form.
+let probing=false;
+function canWatch(){
+ return mode==='cloud'&&!busy&&!document.hidden&&!document.querySelector('dialog[open]')&&
+  !(tab===1&&($('search')?.value||document.activeElement===$('search')))
+}
+async function watchLedger(){
+ if(probing||!canWatch()||![0,1].includes(tab))return;
+ const a=auth,g=generation;
+ probing=true;
+ try{
+  const bearer=await token();
+  if(auth!==a||generation!==g)return;
+  const page=await request(a.uri+'?pageSize=1&orderBy=created%20desc','GET',null,bearer);
+  if(auth!==a||generation!==g||!canWatch())return;
+  const latest=page.documents?.[0];
+  if(!latest){if(records.length)await sync();return}
+  const r=unpack(latest);
+  if(!records.some(x=>x.id===r.id&&x.version===r.version))await sync()
+ }catch{if(auth===a&&canWatch())report('새 거래 확인 지연 · 마지막 장부 유지 중')}
+ finally{probing=false}
+}
 if(window.VisualLink)visualPoll();
-else setInterval(()=>{
- if(document.hidden||busy||mode!=='cloud'||document.querySelector('dialog[open]')||tab===1)return;
- sync()
-},300000);
+else{
+ setInterval(watchLedger,30000);
+ setInterval(()=>{if(canWatch())sync()},300000)
+}
 if(session){$('rememberNote').hidden=false;restoreBook()}
 else if(browserVault){$('browserRemember').hidden=false;restoreBrowser()}

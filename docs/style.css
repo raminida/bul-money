@@ -127,3 +127,8 @@
 
 #ruleRows .selectCost{display:flex;justify-content:space-between;text-align:left;width:100%;padding:15px 6px;gap:10px;border-bottom:1px solid #e5ede8;border-radius:0;align-items:center}
 .selectCost b{white-space:nowrap}.selectCost small{display:block;font-size:12px;color:#516a5d;font-weight:500}.selectCost span,#ruleCaption{overflow-wrap:anywhere}#ruleDetail p{word-break:keep-all}
+.balanceNote{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:-4px 0 4px}
+.balanceNote small{font-size:12px;line-height:1.5}
+.balanceNote button{white-space:nowrap;padding:6px 0 6px 8px;font-size:13px}
+.balanceWarn,#balanceError{font-size:13px;color:#924400;line-height:1.5}
+#balanceAmount{font-size:21px;font-weight:700;text-align:right}

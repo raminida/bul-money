@@ -175,6 +175,56 @@ async function test(label,fn){
 }
 async function run(){
  await start();
+ await test('bank checkpoint, new phone withdrawal, interest, refresh, legacy summary and stale writer',async()=>{
+  const day=date(),t=Date.now()-120000,month=new Date(t+32400000).toISOString().slice(0,7);
+  const stamp=n=>new Date(n+32400000).toISOString().slice(0,16).replace('T',' ');
+  const data={schema:1,asOf:t,checked:stamp(t),month,totals:{[month]:0},web:true,payments:[],
+   accounts:[{label:'신한은행',amount:3000},{label:'토스뱅크',amount:9999}]};
+  const put=async(i,kind,amount,merchant)=>{
+   const doc=fake(i),f=doc.fields;
+   f.created.integerValue=String(Date.now());f.source.stringValue='토스뱅크';
+   f.amount.integerValue=String(amount);f.kind.stringValue=kind;f.cat.stringValue=kind==='수입'?'이자':kind;
+   f.merchant.stringValue=merchant;
+   assert.equal((await api(collection+'?documentId='+id(i),'POST',JSON.stringify(doc))).status,200)
+  };
+  await put(1,'카드대금',500,'과거 카드');
+  const phone=await client(true,data),pc=await client(),p=pc.p;
+  await p.evaluate(async()=>{if(!auth.saved)await rememberBrowser(auth)});
+  const open=async c=>{await c.p.click('[data-balance="토스뱅크"]');await c.p.fill('#balanceAmount','8,000')};
+  await open(phone);await open(pc);await p.click('#balanceSave');await p.waitForFunction(()=>!busy);
+  assert.equal(await p.innerText('.bankTotal'),'11,000원');assert.equal((await list()).length,1);
+  await phone.p.click('#balanceSave');await phone.p.waitForFunction(()=>!busy);
+  assert.match(await phone.p.innerText('#balanceError'),/새 정보/);await phone.p.keyboard.press('Escape');
+  await put(2,'카드대금',2000,'테스트 카드');
+  await p.evaluate(()=>watchLedger());assert.equal(await p.innerText('.bankTotal'),'9,000원');
+  assert.equal(await p.innerText('.hero strong'),'0원');
+  await put(3,'이체',300,'출금 · 테스트 이체');await put(4,'수입',50,'테스트 이자');
+  await p.evaluate(()=>watchLedger());assert.equal(await p.innerText('.bankTotal'),'8,750원');
+  await refresh(pc);assert.equal(await p.innerText('.bankTotal'),'8,750원');
+  await phone.p.evaluate(n=>window.mockOverview=n,{...data,asOf:t+1000,checked:stamp(t+1000)});
+  await refresh(phone);assert.equal(await phone.p.innerText('.bankTotal'),'8,750원');
+  const old={...data,asOf:t+5000,checked:stamp(t+5000)};
+  assert.equal((await api(summary,'PATCH',JSON.stringify({fields:{asOf:{integerValue:String(old.asOf)},payload:{stringValue:JSON.stringify(old)}}}))).status,200);
+  await p.reload();await p.waitForSelector('.bankTotal');await p.waitForFunction(()=>!busy);
+  assert.equal(await p.innerText('.bankTotal'),'8,750원');
+  assert.equal(JSON.parse((await (await api(summary)).json()).fields.payload.stringValue).balances['토스뱅크'].amount,8000);
+  await open(pc);pc.fx.offline=true;await p.click('#balanceSave');await p.waitForFunction(()=>!busy);
+  assert.match(await p.innerText('#balanceError'),/저장/);assert.equal(await p.innerText('.bankTotal'),'8,750원');
+  assert.equal((await list()).length,4)
+ });
+ await test('cash direction by bank, cross-month recalculation and uncertain transfer',async()=>{
+  const {p}=await client();
+  const v=await p.evaluate(()=>{
+   const b={amount:5000,at:Date.parse('2024-02-29T14:59:00Z'),seen:['known']};
+   const row=(id,kind,extra={})=>({id,kind,date:'2024-03-01',created:b.at+60001,source:'토스뱅크',merchant:'샘플',amount:100,...extra});
+   const rows=[row('prior','지출',{date:'2024-02-28'}),row('known','카드대금'),row('card','지출',{source:'신한카드'}),
+    row('other','수입',{source:'신한은행'}),row('late','카드대금'),row('late','카드대금'),row('refund','대납 환불'),
+    row('transfer','이체'),row('skipped','지출',{cat:'제외·기타'}),row('future','지출',{date:'2024-03-02'}),
+    row('party','이체'),row('club','이체',{merchant:'모임통장 · 출금'}),row('saving','저축')];
+   return bankEstimate('토스뱅크',b,rows,{bankKeys:{party:'to'+'1'.repeat(32)}},'2024-03-01')
+  });
+  assert.deepEqual(v,{amount:4800,count:4,unknown:1})
+ });
  await test('owner-only mobile summary, web parity, stale and partial updates, cross-user denial',async()=>{
   const d=date(),month=d.slice(0,7),now=Date.now()-180000;
   const time=t=>new Date(t+32400000).toISOString().slice(0,16).replace('T',' ');
