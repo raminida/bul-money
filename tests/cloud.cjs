@@ -175,6 +175,45 @@ async function test(label,fn){
 }
 async function run(){
  await start();
+ await test('private club labels across advance, reimbursement, refund, search, mobile refresh and sign out',async()=>{
+  const t=Date.now()-12000,stamp=n=>new Date(n+32400000).toISOString().slice(0,16).replace('T',' '),month=stamp(t).slice(0,7);
+  const data={schema:1,asOf:t,checked:stamp(t),month,totals:{[month]:0},web:true,payments:[],accounts:[{label:'신한은행',amount:77000}]};
+  const kinds=['대납','정산 입금','대납 환불'];
+  for(let i=0;i<3;i++){
+   const doc=fake(i);
+   doc.fields.kind.stringValue=kinds[i];doc.fields.cat.stringValue=i===1?'클럽 B':'클럽 A';
+   assert.equal((await api(collection+'?documentId='+id(i),'POST',JSON.stringify(doc))).status,200)
+  }
+  const original=await list(),phone=await client(true,data),pc=await client(),p=pc.p;
+  const open=async page=>{await page.click('#connect');await page.click('#clubsEdit')};
+  await open(phone.p);await open(p);
+  await p.fill('#clubFirst','파랑');await p.fill('#clubSecond','파랑');await p.click('#clubsSave');
+  assert.match(await p.innerText('#clubsError'),/서로 다른/);
+  await p.fill('#clubSecond','초록');await p.click('#clubsSave');await p.waitForFunction(()=>!busy);
+  assert.equal(await p.isVisible('#clubsDialog'),false);
+  await phone.p.click('#clubsSave');await phone.p.waitForFunction(()=>!busy);
+  assert.match(await phone.p.innerText('#clubsError'),/변경/);await phone.p.keyboard.press('Escape');
+  await phone.p.evaluate(x=>window.mockOverview=x,{...data,asOf:t+1000,checked:stamp(t+1000)});
+  await refresh(phone);await refresh(pc);
+  for(const page of [phone.p,p]){
+   assert.equal(await page.innerText('.hero strong'),'0원');
+   const labels=await page.innerText('#content');
+   assert.match(labels,/파랑 · 대납/);assert.match(labels,/초록 · 정산 입금/);assert.match(labels,/파랑 · 대납 환불/);
+   assert.doesNotMatch(labels,/클럽 [AB]/);
+   await page.evaluate(()=>nav(2));assert.match(await page.innerText('#content'),/파랑 · 대납/);
+   await page.evaluate(()=>nav(1));await page.fill('#search','초록');
+   assert.equal(await page.locator('#entries .item').count(),1);
+   await page.click('#entries .item');assert.equal(await page.inputValue('#cat'),'클럽 B');
+   for(const kind of kinds){
+    await page.selectOption('#kind',kind);
+    assert.deepEqual((await page.locator('#cat option').allTextContents()).slice(0,2),['파랑','초록'])
+   }
+   await page.keyboard.press('Escape')
+  }
+  assert.deepEqual(await list(),original);
+  await p.click('#connect');await p.click('#logout');await p.waitForFunction(()=>!busy);
+  assert.doesNotMatch(await p.textContent('body'),/파랑|초록/)
+ });
  await test('bank checkpoint, new phone withdrawal, interest, refresh, legacy summary and stale writer',async()=>{
   const day=date(),t=Date.now()-120000,month=new Date(t+32400000).toISOString().slice(0,7);
   const stamp=n=>new Date(n+32400000).toISOString().slice(0,16).replace('T',' ');

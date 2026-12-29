@@ -7,8 +7,8 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://identitytoolkit.googleapis.com https://firestore.googleapis.com https://securetoken.googleapis.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'">
 <title>불양TV · 내 돈 관리</title>
-<link rel="icon" href="./mark.svg"><link rel="stylesheet" href="./style.css?v=211web1">
-<script defer src="./app.js?v=211web1"></script>
+<link rel="icon" href="./mark.svg"><link rel="stylesheet" href="./style.css?v=212web1">
+<script defer src="./app.js?v=212web1"></script>
 </head>
 <body>
 <div id="shell">
@@ -25,8 +25,17 @@
 <button type="button" id="retryAccount" class="primary wide">다시 연결</button>
 <button type="button" id="forgetAccount" class="secondary wide">이 기기에서 로그아웃</button></div>
 <div id="content"></div>
-<footer>불양TV 머니 2.1.1 &nbsp; · &nbsp; <button id="help">사용 안내</button></footer>
+<footer>불양TV 머니 2.1.2 &nbsp; · &nbsp; <button id="help">사용 안내</button></footer>
 </main></div>
+<dialog id="clubsDialog" aria-labelledby="clubsTitle">
+<form id="clubsForm">
+<div class="row"><h2 id="clubsTitle">클럽 이름 설정</h2><button type="button" class="cross" aria-label="닫기">×</button></div>
+<p class="muted">대납, 정산 입금, 대납 환불에 표시할 이름을 정하세요. 기존 거래와 정산 금액은 그대로 유지돼요.</p>
+<label>첫 번째 클럽<input id="clubFirst" required maxlength="16" autocomplete="off"></label>
+<label>두 번째 클럽<input id="clubSecond" required maxlength="16" autocomplete="off"></label>
+<p id="clubsError" role="alert"></p>
+<button type="submit" id="clubsSave" class="primary wide">클럽 이름 저장</button>
+</form></dialog>
 <dialog id="balanceDialog" aria-labelledby="balanceTitle">
 <form id="balanceForm">
 <div class="row"><h2 id="balanceTitle">기준 잔액 설정</h2><button type="button" class="cross" aria-label="닫기">×</button></div>
@@ -45,7 +54,7 @@
 <button type="button" class="primary wide" id="parse">거래 확인하기</button>
 </dialog>
 <dialog id="vSettings" aria-labelledby="vTitle">
-<div class="row"><h2 id="vTitle">비주얼 가계부 <small>2.1.1</small></h2><button type="button" class="cross" aria-label="닫기">×</button></div>
+<div class="row"><h2 id="vTitle">비주얼 가계부 <small>2.1.2</small></h2><button type="button" class="cross" aria-label="닫기">×</button></div>
 <div id="pcPanel" hidden>
 <div class="vPanel"><b id="pcState"></b><p id="pcMessage" role="status"></p><small id="pcChecked"></small></div>
 <button class="primary wide" id="pcSync" type="button">지금 동기화</button>
@@ -101,7 +110,7 @@
 <p class="muted">이 암호는 기기에 저장하지 않습니다. 잊어버리면 기록을 복구할 수 없습니다.</p></details>
 <p class="muted">기기 모드는 이 브라우저의 암호화된 저장공간만 사용합니다. 공용 PC에서는 사용하지 마세요. 앱 삭제나 브라우저 데이터 삭제 시 기록이 사라집니다. 자동으로 서버에 올리지 않습니다.</p>
 </div>
-<div id="signed" hidden><p id="ident"></p><button id="refresh" class="secondary wide">지금 동기화</button><button id="logout" class="secondary wide">장부 닫기</button></div>
+<div id="signed" hidden><p id="ident"></p><button id="refresh" class="secondary wide">지금 동기화</button><button id="clubsEdit" class="secondary wide" hidden>클럽 이름 설정</button><button id="logout" class="secondary wide">장부 닫기</button></div>
 <p id="notice" role="alert"></p>
 </dialog>
 <dialog id="info"><div class="row"><h2>기록하는 방법</h2><button class="cross" aria-label="닫기">×</button></div>

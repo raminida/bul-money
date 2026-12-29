@@ -154,7 +154,56 @@ function nav(t){bankFilter='';tab=t;cardFilter='';filter='전체';render();windo
 function slot(i,label,amount){return '<div class="slot"><div class="label">'+icon(i)+txt(label)+'</div><b>'+won(amount)+'</b></div>'}
 function empty(msg,desc){return '<div class="empty">'+icon(1,36)+'<b>'+msg+'</b><small>'+desc+'</small></div>'}
 let overview=null,matchedCards=new Map(),cardFilter='',bankFilter='';
+// Stable category keys keep older phones, saved rules and existing records compatible.
+const defaultClubs=cats['대납'].slice(0,2);
+function checkClubs(names){
+ if(!Array.isArray(names)||names.length!==2||names.some(n=>typeof n!=='string'||n!==n.trim()||!/^[가-힣A-Za-z0-9 ·_-]{1,16}$/.test(n))||
+    names[0].toLowerCase()===names[1].toLowerCase())throw Error('club names');
+ return names.slice()
+}
+function clubLabel(cat){
+ const i=cats['대납'].indexOf(cat);
+ return i===0||i===1?(overview?.clubNames||defaultClubs)[i]:cat
+}
+let initialClubs='';
+function clearClubs(){
+ initialClubs='';$('clubsForm').reset();$('clubsError').textContent=''
+}
+$('clubsEdit').onclick=()=>{
+ if(busy||mode!=='cloud'||!overview)return;
+ clearClubs();
+ initialClubs=JSON.stringify(overview.clubNames||null);
+ const names=overview.clubNames||defaultClubs;
+ $('clubFirst').value=names[0];$('clubSecond').value=names[1];
+ $('settings').close();$('clubsDialog').showModal()
+};
+$('clubsDialog').onclose=clearClubs;
+$('clubsDialog').oncancel=e=>{if(busy)e.preventDefault()};
+$('clubsForm').onsubmit=async e=>{
+ e.preventDefault();
+ if(busy||mode!=='cloud'||!initialClubs)return;
+ let names;
+ try{names=checkClubs([$('clubFirst').value.trim(),$('clubSecond').value.trim()])}
+ catch{$('clubsError').textContent='서로 다른 이름을 한글, 영문, 숫자 등 16자 이내로 입력하세요.';return}
+ const a=auth,g=generation;
+ busy=true;$('clubsSave').disabled=true;$('clubsError').textContent='';
+ try{
+  const bearer=await token(),state=await summaryRead(a,bearer);
+  if(auth!==a||g!==generation)return;
+  const cloud=state.cloud;
+  if(!cloud||JSON.stringify(cloud.clubNames||null)!==initialClubs)throw Object.assign(Error(),{status:412});
+  const next={...cloud,clubNames:names};
+  if(!next.balances&&overview?.balances)next.balances=overview.balances;
+  const saved=await summaryCommit(state,next,bearer);
+  if(auth!==a||g!==generation)return;
+  overview=saved.payload;summaryVersion++;$('clubsDialog').close();render();
+  await ownerCache(a,names,'clubs')
+ }catch(err){
+  if(g===generation)$('clubsError').textContent=err.status===412?'다른 곳에서 변경됐어요. 닫고 동기화한 뒤 확인하세요.':'저장을 확인하지 못했어요. 연결 상태를 확인하고 동기화하세요.'
+ }finally{busy=false;$('clubsSave').disabled=false}
+};
 function displayCat(r){
+ if(cats[r.kind]===cats['대납']&&cats['대납'].slice(0,2).includes(r.cat))return clubLabel(r.cat);
  if(pendingBank(r))return '미분류';
  if(r.kind==='대납'||r.kind==='대납 환불')return '대납';
  if(r.cat!=='기타')return r.cat;
@@ -215,6 +264,7 @@ function checkedSummary(input){
  const tag=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v)?v:'';
  const checkedTime=v=>typeof v==='string'&&/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(v)&&Number.isFinite(Date.parse(v.replace(' ','T')+':00+09:00'))?v:input.checked;
  const extra={};
+ if(input.clubNames!==undefined)extra.clubNames=checkClubs(input.clubNames);
  if(input.balances!==undefined)extra.balances=cleanBalances(input.balances);
  if(input.bankKeys!==undefined)extra.bankKeys=checkedBankMap(input.bankKeys,false);
  if(input.bankRules!==undefined)extra.bankRules=checkedBankMap(input.bankRules,true);
@@ -361,8 +411,9 @@ async function exchangeSummary(a,local,g,seq,rows,details,movements){
  for(let attempt=0;attempt<2&&live();attempt++){
   const state=await summaryRead(a,bearer),cloud=state.cloud;
   if(!live())return;
-  if(!local||!a.device||(cloud&&local.asOf<=cloud.asOf))return preserveBalances(a,state,bearer,live);
+  if(!local||!a.device||(cloud&&local.asOf<=cloud.asOf))return preserveSettings(a,state,bearer,live);
   const next=mergeCards(local,cloud);
+  if(cloud?.clubNames||overview?.clubNames)next.clubNames=cloud?.clubNames||overview.clubNames;
   if(cloud?.balances||overview?.balances)next.balances=cloud?.balances||overview.balances;
   if(cloud?.request&&cloud.request.id!==next.reply&&Date.now()-cloud.request.at<120000)next.request=cloud.request;
   if(!next.reply&&cloud?.reply)next.reply=cloud.reply;
@@ -390,7 +441,7 @@ async function readOverview(rows){
   try{
    const value=session.overview();
    if(value){const parsed=JSON.parse(value);local=checkedSummary(parsed);details=parsed.payments;movements=parsed.movements}
-   if(local&&(!data||local.asOf>data.asOf))data=data?.balances?{...local,balances:data.balances}:local
+   if(local&&(!data||local.asOf>data.asOf))data={...local,balances:data?.balances,clubNames:data?.clubNames}
   }catch{notice='기기 요약을 확인하지 못했어요.'}
  }
  try{
@@ -529,39 +580,44 @@ $('balanceForm').onsubmit=async e=>{
   const saved=await summaryCommit(state,{...cloud,balances},bearer);
   if(g!==generation||a!==auth)return;
   overview=saved.payload;summaryVersion++;$('balanceDialog').close();render();
-  await balanceCache(a,balances)
+  await ownerCache(a,balances)
  }catch(err){
   if(g===generation)$('balanceError').textContent=err.status===412?'새 정보가 있어요. 창을 닫고 동기화한 뒤 다시 확인해 주세요.':'저장을 확인하지 못했어요. 동기화 후 잔액을 확인해 주세요.'
  }finally{busy=false;$('balanceSave').disabled=false}
 };
 // Older phone snapshots omit new fields. Keep a recovery copy only with a remembered,
 // encrypted browser login, bound to that user and removed with that same login.
-async function balanceCache(a,value){
+async function ownerCache(a,value,slot='balance'){
  if(!a.saved||!browserVault)return;
  try{
   const old=await browserRecord();
   if(a!==auth||old?.version!==a.saved)return;
-  const params={name:'AES-GCM',additionalData:encode.encode('balance-v1/'+a.uid)};
-  const prior=old.balance?cleanBalances(JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({...params,iv:old.balance.iv},old.key,old.balance.cipher)))):{};
+  const params={name:'AES-GCM',additionalData:encode.encode(slot+'-v1/'+a.uid)};
+  const saved=old[slot],clubs=slot==='clubs',check=clubs?checkClubs:cleanBalances;
+  const prior=saved?check(JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({...params,iv:saved.iv},old.key,saved.cipher)))):undefined;
   if(!value)return prior;
-  if(bankNames.every(k=>(value[k]?.at||0)<=(prior[k]?.at||0)))return;
+  if(clubs?JSON.stringify(prior)===JSON.stringify(value):bankNames.every(k=>(value[k]?.at||0)<=(prior?.[k]?.at||0)))return;
   const iv=randomBytes(12),cipher=await crypto.subtle.encrypt({...params,iv},old.key,encode.encode(JSON.stringify(value)));
-  if(a===auth)await browserRecord({...old,balance:{iv,cipher}},a.saved)
+  if(a===auth)await browserRecord({...old,[slot]:{iv,cipher}},a.saved)
  }catch{ /* The cloud document is authoritative. */ }
 }
-async function preserveBalances(a,state,bearer,live){
+async function preserveSettings(a,state,bearer,live){
  const c=state.cloud;
  if(!c||!live())return;
- const local={...await balanceCache(a),...overview?.balances};
+ const local={...await ownerCache(a),...overview?.balances};
+ const names=c.clubNames||overview?.clubNames||await ownerCache(a,undefined,'clubs');
  if(!live())return;
  const missing=bankNames.filter(k=>local[k]&&!c.balances?.[k]);
- if(missing.length){
-  const balances={...local,...c.balances};
-  const saved=await summaryCommit(state,{...c,balances},bearer);
-  return saved.payload
+ let result=c;
+ if(missing.length||(names&&!c.clubNames)){
+  const next={...c};
+  if(missing.length)next.balances={...local,...c.balances};
+  if(names)next.clubNames=names;
+  result=(await summaryCommit(state,next,bearer)).payload
  }
- if(c.balances)await balanceCache(a,c.balances);
- return c
+ if(result.balances&&live())await ownerCache(a,result.balances);
+ if(result.clubNames&&live())await ownerCache(a,result.clubNames,'clubs');
+ return result
 }
 function cards(a,detail=false){
  const snapshot=month===overview?.month;
@@ -1190,6 +1246,7 @@ $('vEnable').onclick=()=>{
 $('vRefresh').onclick=()=>{window.VisualLink.refresh();$('vReport').textContent='기기에서 확인 중…'};
 $('vDisable').onclick=()=>{window.VisualLink.stop();showVisual()};
 function closeBook(){
+ $('clubsDialog').close();clearClubs();$('cat').replaceChildren();
  $('balanceDialog').close();editingBalance=null;$('balanceAmount').value='';
  $('ruleList').close();$('ruleDetail').close();activeRule=null;
  $('planDialog').close();
@@ -1226,6 +1283,7 @@ async function restoreBook(){
 $('retryAccount').onclick=restoreBook;
 $('forgetAccount').onclick=async()=>{if(!busy&&!session){const ok=await forgetBrowser();closeBook();if(!ok)report('브라우저 저장소를 확인해 주세요.');return}if(!busy&&session){window.VisualLink?.webStop?.();const ok=session.forget();closeBook();showVisual();if(!ok)report('로그인 정보 삭제에 실패했어요. 기기 저장소를 확인해 주세요.')}};
 function settings(){
+ $('clubsEdit').hidden=mode!=='cloud'||!overview;
  if(restoring)return;
  $('signin').hidden=!!mode;$('signed').hidden=!mode;$('refresh').hidden=mode!=='cloud';
  $('ident').textContent=mode==='cloud'?'Firebase에 연결됨'+(auth.email?' · '+auth.email:'')+(auth.device||auth.saved?' · 로그인 유지 중':''):'이 기기에만 저장 중';
@@ -1297,7 +1355,7 @@ function updateHint(){
 }
 function updateCats(){
  const k=$('kind').value;
- $('cat').innerHTML=(cats[k]||[k]).map(c=>'<option value="'+txt(c)+'">'+txt(c==='이체'?'미분류':c)+'</option>').join('');
+ $('cat').innerHTML=(cats[k]||[k]).map(c=>'<option value="'+txt(c)+'">'+txt(c==='이체'?'미분류':clubLabel(c))+'</option>').join('');
  $('catlabel').hidden=!cats[k];$('bankPreset').value='';updateHint()
 }
 $('bankPreset').innerHTML+=bankPresets.map(([k,c],i)=>{
