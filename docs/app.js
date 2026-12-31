@@ -54,6 +54,14 @@ function sameShop(x,y){
  if(a===b)return true;
  return n>=4&&n>=.7*Math.max(a.length,b.length)&&(a.startsWith(b)||b.startsWith(a))&&!/\d/.test((a.length>b.length?a:b).slice(n))
 }
+function sameMinutePair(g){
+ if(g.length!==2)return false;
+ const [x,y]=g,[a,b]=g.map(r=>matchedCards.get(r.id));
+ return !!(x.id!==y.id&&a?.sameMinute&&b?.sameMinute&&a.key===b.key&&a.card===b.card&&
+  x.date===y.date&&x.amount===y.amount&&x.merchant===y.merchant&&
+  g.every(r=>!isBank(r.source)&&r.kind==='지출'&&cardOf(r)===a.card&&
+   matchedCards.get(r.id).merchant===r.merchant&&matchedCards.get(r.id).date===r.date&&matchedCards.get(r.id).amount===r.amount))
+}
 function reviewGroups(viewed){
  const flags=new Map(records.map(r=>[r.id,reviewFlag(r)])),buckets=new Map(),pending=[],out=[],ok=[];
  for(const r of viewed){
@@ -87,9 +95,9 @@ function reviewPanel(groups){
    const label=check?'이 건 제외':reviewMode==='out'?'복원':'다시 검토';
    return '<div class="reviewLine"><div><b>'+txt(t.merchant)+'</b><small>'+(check?(j+1)+'번 · ':'')+txt(cardOf(t)||t.source)+' · '+txt(displayCat(t))+(check&&groups.flags.get(t.id)==='ok'?' · 정상 확인함':'')+'</small></div><button class="secondary" data-decide="'+i+'" data-target="'+j+'">'+label+'</button></div>'
   }).join('');
-  return '<article class="box reviewGroup"><div class="row"><b>'+r.date+'</b><strong>'+won(r.amount)+(check?' × '+g.length:'')+'</strong></div>'+rows+(check?'<button class="link" data-decide="'+i+'">모두 정상 결제</button>':'')+'</article>'
+  return '<article class="box reviewGroup"><div class="row"><b>'+r.date+'</b><strong>'+won(r.amount)+(check?' × '+g.length:'')+'</strong></div>'+(check&&sameMinutePair(g)?'<p class="muted">같은 카드 · 같은 분에 기록된 결제 2건</p>':'')+rows+(check?'<button class="link" data-decide="'+i+'">모두 정상 결제</button>':'')+'</article>'
  }).join('');
- const info=reviewMode==='pending'?'날짜와 금액이 같고 상호가 같거나 일부만 짧게 표시된 개인 지출입니다. 결제 시각은 확인할 수 없어요. 카드 승인 내역과 비교해 주세요.':reviewMode==='out'?'제외한 지출 합계 '+won(groups.out.reduce((s,[r])=>s+r.amount,0))+' · 복원하면 해당 월 지출에 다시 더해요.':'각각 결제한 것으로 확인한 거래입니다. 다시 검토해도 금액은 바뀌지 않아요.';
+ const info=reviewMode==='pending'?'날짜와 금액이 같고 상호가 같거나 일부만 짧게 표시된 개인 지출입니다. 시각 표시가 없는 경우에는 날짜만 확인됐어요. 카드 승인 내역과 비교해 주세요.':reviewMode==='out'?'제외한 지출 합계 '+won(groups.out.reduce((s,[r])=>s+r.amount,0))+' · 복원하면 해당 월 지출에 다시 더해요.':'각각 결제한 것으로 확인한 거래입니다. 다시 검토해도 금액은 바뀌지 않아요.';
  return '<section class="reviewPanel"><div class="row"><h2>중복 검토 · 전체 기간</h2><button class="link" data-page="1">거래 내역 ›</button></div><div class="reviewTabs">'+tabs+'</div><p>'+info+'</p>'+(mode==='cloud'?'<small>처음 저장하기 전에 휴대폰 앱도 1.9.0 이상으로 업데이트해 주세요. 이전 버전에서는 검토한 장부를 읽지 못할 수 있어요.</small>':'')+'<div class="reviewGrid">'+(panels||empty('해당 거래가 없어요','다른 검토 상태도 확인해 보세요.'))+'</div></section>'
 }
 function askReview(b){
@@ -255,9 +263,9 @@ function checkedSummary(input){
   if(!label(name)||names.has(name)||!validAmount(amount))throw Error('account');
   names.add(name);return {label:name,amount}
  });
- const payments=input.payments.map(({card,key,amount})=>{
+ const payments=input.payments.map(({card,key,amount,sameMinute})=>{
   if(!label(card)||typeof key!=='string'||!/^[a-f0-9]{64}$/.test(key)||!validAmount(amount)||!amount)throw Error('card');
-  return {card,key,amount}
+  return sameMinute===true?{card,key,amount,sameMinute:true}:{card,key,amount}
  });
  const total=payments.reduce((n,p)=>n+p.amount,0);
  if(!validAmount(total)||total!==input.totals?.[input.month])throw Error('total');
@@ -457,11 +465,15 @@ async function readOverview(rows){
  try{
   const byKey=new Map(),result=new Map();
   for(const p of data.payments){
-   const v=byKey.get(p.key)||{card:p.card,left:0};
+   const v=byKey.get(p.key)||{card:p.card,left:0,amount:p.amount,minutes:0};
+   if(v.amount!==p.amount)v.card='';
+   if(p.sameMinute)v.minutes++;
    if(v.card!==p.card)v.card='';
-   v.left++;byKey.set(p.key,v)
+   v.left++;v.paired=v.left===2&&v.minutes===2;byKey.set(p.key,v)
   }
   const candidates=rows.filter(r=>!isBank(r.source)&&outKind(r.kind)&&r.date.startsWith(data.month));
+  // Spend the available source slots on kept rows first if Visual already removed a copy.
+  candidates.sort((a,b)=>Number(reviewFlag(a)==='out')-Number(reviewFlag(b)==='out'));
   const keys=await Promise.all(candidates.map(async r=>{
    const name=r.merchant.replace(/[^가-힣A-Za-z0-9]/g,'').toLowerCase();
    const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',encode.encode(r.date+'|'+r.amount+'|'+name)));
@@ -469,7 +481,7 @@ async function readOverview(rows){
   }));
   candidates.forEach((r,i)=>{
    const pay=byKey.get(keys[i]);
-   if(pay?.card&&pay.left>0){pay.left--;result.set(r.id,{card:pay.card,amount:r.amount,date:r.date,merchant:r.merchant})}
+   if(pay?.card&&pay.amount===r.amount&&pay.left>0){pay.left--;result.set(r.id,{key:keys[i],sameMinute:pay.paired,card:pay.card,amount:r.amount,date:r.date,merchant:r.merchant})}
   });
   if(mode==='cloud'&&auth===a&&current===generation&&seq===summaryVersion){overview=data;matchedCards=result;}
  }catch{ /* Missing private reference must never prevent opening the ledger. */ }
@@ -619,23 +631,43 @@ async function preserveSettings(a,state,bearer,live){
  if(result.clubNames&&live())await ownerCache(a,result.clubNames,'clubs');
  return result
 }
+// Only deduct an excluded entry when the same card summary has a matching
+// payment left after allocating all kept charges. No fuzzy shop or amount matches.
+function cardAdjustments(data,active,excluded){
+ const left=new Map(),skip=new Set();
+ data.payments.forEach((p,i)=>{
+  const k=payId(p)+'|'+p.amount;
+  if(!left.has(k))left.set(k,[]);
+  left.get(k).push(i)
+ });
+ function take(r){
+  const hit=matchedCards.get(r.id);
+  if(!hit||hit.date!==r.date||hit.amount!==r.amount||hit.merchant!==r.merchant||cardOf(r)!==hit.card)return;
+  return left.get(payId(hit)+'|'+r.amount)?.pop()
+ }
+ for(const r of active)if(outKind(r.kind))take(r);
+ for(const r of excluded){const slot=take(r);if(slot!==undefined)skip.add(slot)}
+ return skip
+}
 function cards(a,detail=false){
  const snapshot=month===overview?.month;
  const sums=new Map();
  const add=(label,value)=>sums.set(label,(sums.get(label)||0)+value);
  const webTotal=snapshot&&overview.web===true;
- if(webTotal){for(const p of overview.payments)add(p.card,p.amount)}
+ const excluded=records.filter(r=>reviewFlag(r)==='out'&&r.date.startsWith(month)&&!isBank(r.source));
+ const skip=webTotal?cardAdjustments(overview,a,excluded):new Set();
+ let deducted=0;
+ if(webTotal){overview.payments.forEach((p,i)=>{if(skip.has(i))deducted+=p.amount;else add(p.card,p.amount)})}
  else for(const r of a)if(cardOf(r)&&['대납','지출','환불','대납 환불'].includes(r.kind))add(cardOf(r),outKind(r.kind)?r.amount:-r.amount);
  const groups=[...sums].sort((a,b)=>b[1]-a[1]),sum=groups.reduce((n,g)=>n+g[1],0);
  const rows=a.filter(r=>!!cardOf(r)&&['대납','지출','환불','대납 환불'].includes(r.kind));
- const excluded=records.filter(r=>reviewFlag(r)==='out'&&r.date.startsWith(month)&&!isBank(r.source));
  const gap=snapshot?overview.payments.length-[...rows,...excluded].filter(r=>matchedCards.has(r.id)).length:0;
  if(!sums.has(cardFilter))cardFilter='';
  const heading='<div class="row"><h2>카드별 이용액</h2>'+(groups.length?'<b>'+won(sum)+'</b>':'')+'</div>';
  const body=groups.map(([k,n],i)=>'<button class="cardLine" data-card="'+txt(k)+'"><span class="paymentMark p'+(i%3)+'">'+icon(1,20)+'</span><span>'+txt(k)+'</span><b>'+won(n)+'</b><span aria-hidden="true">›</span></button>').join('');
  const unknown=a.filter(r=>outKind(r.kind)&&!cardOf(r)&&['기타','네이버페이','카카오페이'].includes(r.source)).length;
  const info=(webTotal?'비주얼 웹 카드 이용액 · 대납 포함':'장부에서 카드가 확인된 거래 · 대납 포함')+(snapshot?'<br>비주얼 카드명 확인 '+txt((overview.cardChecked??overview.checked)||'대기 중')+(overview.retained?' · 기존 '+overview.retained+'건 보존':''):'')+
- (webTotal&&excluded.length?'<br>카드 합계는 비주얼 원본입니다. 지출에서 제외한 거래도 포함될 수 있어요.':'')+(unknown?'<br>결제 수단 확인 필요 '+unknown+'건':'');
+ (skip.size?'<br>중복 제외 '+skip.size+'건 · '+won(deducted)+' 차감':'')+(webTotal&&excluded.length>skip.size?'<br>원본과 연결되지 않은 제외 건은 카드 합계에서 추가로 빼지 않았어요.':'')+(unknown?'<br>결제 수단 확인 필요 '+unknown+'건':'');
  return '<section class="box cards">'+heading+(body||'<p class="muted">카드가 확인된 거래가 없어요.</p>')+'<small>'+info+'</small>'+
  (gap>0?'<p class="cardGap">비주얼 내역 중 장부와 미연결 '+gap+'건 · '+(webTotal?'카드 합계에만 반영했어요.':'카드 합계에서 제외했어요.')+'</p>':'')+
  (detail&&groups.length?'<div class="row detailHead"><h3>'+txt(cardFilter||'카드 전체')+' · 장부 내역</h3>'+(cardFilter?'<button class="link" data-card="">전체 보기</button>':'')+'</div>'+items(rows.filter(r=>!cardFilter||cardOf(r)===cardFilter)):'')+'</section>'
