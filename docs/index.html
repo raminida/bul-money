@@ -7,26 +7,38 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://identitytoolkit.googleapis.com https://firestore.googleapis.com https://securetoken.googleapis.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'">
 <title>불양TV · 내 돈 관리</title>
-<link rel="icon" href="./mark.svg"><link rel="stylesheet" href="./style.css?v=213web1">
-<script defer src="./app.js?v=213web1"></script>
+<link rel="icon" href="./mark.svg"><link rel="stylesheet" href="./style.css?v=214web1">
+<script defer src="./app.js?v=214web1"></script>
 </head>
 <body>
 <div id="shell">
 <header><div class="brand"><img src="./mark.svg" alt="" width="40"><span>불양TV <em>머니</em></span></div>
 <nav id="nav" aria-label="주 메뉴"></nav>
-<button id="connect"><i></i><span>계정 연결</span></button></header>
+<div class="headerActions"><button id="connect"><i></i><span>계정 연결</span></button>
+<button type="button" id="manage" aria-haspopup="dialog" aria-controls="toolsDialog"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg>관리<i id="needsReview" hidden></i></button></div></header>
 <main>
 <div class="bar"><div class="months"><button id="prev" aria-label="이전 달">‹</button><button id="month" title="이번 달로 이동"></button><button id="next" aria-label="다음 달">›</button></div>
 <button id="create" class="primary">＋ 거래 기록</button></div>
-<div class="quick"><button id="openImport" type="button"><span class="clipMark" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M8 5H5a1 1 0 0 0-1 1v15h16V6a1 1 0 0 0-1-1h-3M8 3h8v5H8zM8 12h8M8 16h5"/></svg></span><span>거래 붙여넣기<small>한 건씩 금액과 구분을 채워요</small></span><span aria-hidden="true">›</span></button>
-<button id="visual" type="button" hidden><span class="vLight"></span><span><strong>비주얼 가계부</strong><small id="visualState"></small></span><span id="vAction">연결</span></button>
-</div><div id="status" role="status"></div>
+<div id="status" role="status"></div>
 <div id="resumePanel" class="vPanel" hidden><b id="resumeNote" role="status"></b>
 <button type="button" id="retryAccount" class="primary wide">다시 연결</button>
 <button type="button" id="forgetAccount" class="secondary wide">이 기기에서 로그아웃</button></div>
 <div id="content"></div>
-<footer>불양TV 머니 2.1.3 &nbsp; · &nbsp; <button id="help">사용 안내</button></footer>
+<footer>불양TV 머니 2.1.4 &nbsp; · &nbsp; <button id="help">사용 안내</button></footer>
 </main></div>
+<dialog id="toolsDialog" aria-labelledby="toolsTitle">
+<div class="row"><h2 id="toolsTitle">장부 관리</h2><button class="cross" type="button" aria-label="닫기" autofocus>×</button></div>
+<div id="lastSync"></div>
+<div class="toolTiles">
+<button id="openImport" type="button"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5H4v16h16V5h-4M8 3h8v5H8zM8 12h8M8 16h5"/></svg><span>거래 붙여넣기</span><small>거래 문구로 입력</small></button>
+<button id="manageReview" type="button" data-page="5" hidden><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 8h12v13H8zM4 16V3h12M11 14l2 2 4-5"/></svg><span>중복 검토</span><small id="reviewCount"></small></button>
+</div>
+<h3>연결 관리</h3>
+<button id="visual" type="button" hidden><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 15l6-6M6 11l-2 2a5 5 0 0 0 7 7l3-3M18 13l2-2a5 5 0 0 0-7-7l-3 3"/></svg><span><strong>비주얼 가계부</strong><small id="visualState"></small></span><span id="vAction">연결</span></button>
+<section id="tossPanel" hidden>
+<button type="button" id="tossManage" data-bank="토스뱅크"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18v14H3zM6 6V3h12v3M12 10v7m-3-3 3 3 3-3"/></svg><span>토스뱅크 출금<small>알림 연결은 앱에서 관리</small></span><b id="tossState">내역 보기 ›</b></button>
+</section>
+</dialog>
 <dialog id="clubsDialog" aria-labelledby="clubsTitle">
 <form id="clubsForm">
 <div class="row"><h2 id="clubsTitle">클럽 이름 설정</h2><button type="button" class="cross" aria-label="닫기">×</button></div>
@@ -54,7 +66,7 @@
 <button type="button" class="primary wide" id="parse">거래 확인하기</button>
 </dialog>
 <dialog id="vSettings" aria-labelledby="vTitle">
-<div class="row"><h2 id="vTitle">비주얼 가계부 <small>2.1.3</small></h2><button type="button" class="cross" aria-label="닫기">×</button></div>
+<div class="row"><h2 id="vTitle">비주얼 가계부 <small>2.1.4</small></h2><button type="button" class="cross" aria-label="닫기">×</button></div>
 <div id="pcPanel" hidden>
 <div class="vPanel"><b id="pcState"></b><p id="pcMessage" role="status"></p><small id="pcChecked"></small></div>
 <button class="primary wide" id="pcSync" type="button">지금 동기화</button>
@@ -118,7 +130,7 @@
 <p>② 신용카드는 승인일에 지출로 기록하고, 통장에서 빠지는 카드 대금은 ‘카드대금’으로 기록하세요. 취소와 환불은 같은 분류의 ‘환불’로 기록하세요.</p>
 <p>③ 월간 지출은 개인 지출에서 개인 환불을 뺀 금액입니다. 대납과 정산 입금, 대납 환불은 지출과 수입에서 모두 제외합니다. 카드별 이용액은 대납을 포함합니다. 계좌 이체, 저축, 가족 자금, 카드대금은 지출에 다시 더하지 않습니다.</p>
 <p>통장 잔액에서 은행을 누른 뒤 거래를 선택하면 구분과 분류를 수정할 수 있습니다. 본인 계좌 이동은 이체로, 월세와 페이 충전은 지출로 분류하세요. 충전할 때 지출에 넣었다면 같은 잔액으로 결제한 거래는 이체의 ‘충전금 사용’으로 분류해 주세요.</p>
-<p>④ 거래 문구를 붙여넣거나 안드로이드에서 텍스트 한 건을 불양TV 머니로 공유하세요. 자동으로 알림을 읽지 않습니다. 금액과 날짜를 확인하고 내용을 직접 적어 저장하세요.</p>
+<p>④ 상단 관리에서 거래 붙여넣기, 중복 검토, 비주얼 가계부 연결을 이용하세요. 안드로이드 시험판에서는 동의 후 토스뱅크 출금 알림을 연결할 수 있어요. 금액과 날짜를 확인하고 내용을 직접 적어 저장하세요.</p>
 <p>⑤ ‘수입’에는 실제로 받은 금액만 기록하세요. 유튜브 예상 수익과 투자 원금은 더하지 않습니다. 휴대폰에서 확인한 카드 연결 정보와 잔액은 개인 장부와 별도로 동기화합니다. 확인 시각을 참고하세요.</p></dialog>
 <dialog id="ruleList" aria-labelledby="ruleTitle">
 <div class="row"><h2 id="ruleTitle">고정비 직접 지정</h2><button class="cross" aria-label="닫기">×</button></div>

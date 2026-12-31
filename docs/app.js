@@ -559,7 +559,7 @@ function banks(){
  }).join('');
  return '<section class="box bank"><div class="row"><h2>통장 총잔액</h2><small>'+list.length+'개 계좌'+(Object.keys(pins).length?' · 장부 추정':'')+'</small></div><b class="bankTotal">'+won(sum)+'</b>'+lines+
   (unknown?'<p class="balanceWarn">입출금 방향이나 시간이 불확실한 '+unknown+'건은 계산에서 뺐어요. 은행 잔액을 확인해 주세요.</p>':'')+
-  '<small>'+txt(summaryMessage||(Object.keys(pins).length?'확인 잔액에 이후 장부 입출금을 반영해요. 누락된 알림은 반영되지 않아요.':'비주얼 가계부에서 마지막으로 확인한 잔액이에요.'))+(data.clubExcluded?'<br>모임통장 잔액 제외':'')+'</small></section>'
+  '<small>'+txt(summaryMessage||(Object.keys(pins).length?'누락된 거래는 잔액에 반영되지 않아요.':'비주얼 가계부 기준'))+(data.clubExcluded?' · 모임통장 제외':'')+'</small></section>'
 }
 let editingBalance=null;
 function openBalance(name){
@@ -904,22 +904,30 @@ function render(){
  const grouped=viewed.filter(r=>groupCode(r)&&r.date.startsWith(month)).sort((x,y)=>y.date.localeCompare(x.date));
  if(filter==='모임통장'&&!grouped.length)filter='전체';
  const review=reviewGroups(viewed);
+ const count=review.pending.length;
+ $('needsReview').hidden=!mode||!count;
+ $('manage').setAttribute('aria-label',count?'관리, 중복 검토 '+count+'묶음':'관리');
+ $('manageReview').hidden=!mode;
+ $('tossPanel').hidden=mode!=='cloud';
+ $('manageReview').dataset.show=count?'pending':review.out.length?'out':'pending';
+ $('reviewCount').textContent=count?'확인 필요 '+count+'묶음':review.out.length?'제외됨 '+review.out.length+'건 · 복원':'확인할 거래 없음';
  const book=viewed.filter(r=>!groupCode(r)&&review.flags.get(r.id)!=='out');
  const a=book.filter(r=>r.date.startsWith(month)).sort((x,y)=>y.date.localeCompare(x.date)||y.created-x.created);
  const income=total(a,'수입'),spend=monthValue(month,book)??0,all=book.filter(r=>r.date.slice(0,7)<=month);
  const previous=monthValue(move(-1),book),delta=spend-previous;
  const compare=previous===null||monthValue(month,book)===null?'비교 자료 없음':delta===0?'변동 없음':(delta>0?'+':'−')+won(Math.abs(delta));
- const hero='<section class="hero"><div class="row"><span>월간 지출</span><span class="tag">대납 제외</span></div><strong>'+won(spend)+'</strong><div class="metrics"><div><span>수입</span><b class="lime">'+won(income)+'</b></div><div><span>전월 대비</span><b>'+compare+'</b></div></div>'+
- (previous===null?'':'<small>전월 '+won(previous)+' · 대납 제외'+'</small>')+'</section>';
+ const hero='<section class="hero spending"><div class="row"><span>월간 지출</span><span class="tag">대납 제외</span></div><strong>'+won(spend)+'</strong><div class="metrics"><div><span>수입</span><b class="lime">'+won(income)+'</b></div><div><span>전월 대비</span><b>'+compare+'</b></div></div>'+
+ (previous===null?'':'<small>전월 '+won(previous)+'</small>')+'</section>';
  if(!mode)report('아직 연결된 장부가 없습니다. 계정 연결에서 기록 방법을 선택하세요.');
  else if(mode==='local')report('이 기기에만 저장 중 · 다른 기기에서는 보이지 않아요.');
- else if(syncTime)report('최근 동기화 '+syncTime+' · 불양TV 개인 장부');
+ else if(syncTime)report('');
+ $('lastSync').textContent=mode==='cloud'?(syncTime?'최근 동기화 '+syncTime:'동기화 시각 확인 중'):mode?'이 기기에만 저장 중':'계정 연결 전';
  if(!window.VisualLink)showPC();
  const box=$('content');
  if(tab===5){box.innerHTML=reviewPanel(review);return}
  reviewList=[];
  if(tab===4){box.innerHTML=costPanel(book,overview?.forecast?decodePlan(overview.forecast):null);return}
- if(tab===0)box.innerHTML='<div class="grid">'+hero+banks()+cards(a)+'<section class="box"><div class="row"><h2>최근 거래</h2><button class="link" data-page="1">모두 보기 ›</button></div>'+items(a.slice(0,5))+'</section></div>';
+ if(tab===0)box.innerHTML='<div class="grid overviewGrid">'+hero+banks()+cards(a)+'<section class="box"><div class="row"><h2>최근 거래</h2><button class="link" data-page="1">모두 보기 ›</button></div>'+items(a.slice(0,5))+'</section></div>';
  if(tab===1){
  const current=bankFilter?a.filter(r=>r.source===bankFilter):a;
  const waiting=current.filter(pendingBank).length;
@@ -946,10 +954,12 @@ function render(){
  const groups=[...new Set(a.map(displayCat))].map(c=>[c,expense(a.filter(r=>displayCat(r)===c))]).filter(x=>x[1]).sort((x,y)=>y[1]-x[1]);
  box.innerHTML='<div class="grid"><section class="box"><h2>분류별 지출</h2>'+(groups.map(([c,n])=>'<div class="catrow"><div class="row"><span>'+txt(c)+'</span><b>'+won(n)+'</b></div><div class="stripe"><div style="width:'+Math.min(100,Math.max(0,n*100/Math.max(1,spend)))+'%"></div></div></div>').join('')||empty('분류별 거래가 없어요','이체, 저축, 카드대금은 제외합니다.'))+'</section>'+chart(book)+'<section class="box"><h2>수입 구성</h2>'+cats['수입'].map(c=>slot(4,c,total(a.filter(r=>r.cat===c),'수입'))).join('')+'</section></div>'
  }
- if(mode&&(tab===1||((tab===0||tab===2)&&(review.pending.length||review.out.length)))){
-  const n=review.pending.length;
-  box.insertAdjacentHTML('afterbegin','<button class="reviewBar'+(n?' check':'')+'" data-page="5" data-show="'+(n?'pending':review.out.length?'out':'pending')+'"><span>중복 검토<small>전체 기간 · '+(n?'확인 전까지 지출에 포함':'제외한 거래 복원 가능')+'</small></span><span>확인 필요 '+n+'묶음'+(review.out.length?' · 제외 '+review.out.length+'건':'')+' ›</span></button>')
+ if(mode&&review.pending.length&&tab<=2){
+  const link='<button class="reviewBar check" data-page="5" data-show="pending"><span>중복 의심 거래 '+review.pending.length+'묶음</span><span>검토하기 ›</span></button>';
+  if(tab===0)box.querySelector('.hero').insertAdjacentHTML('beforeend',link);
+  else box.insertAdjacentHTML('afterbegin',link)
  }
+
 }
 
 async function request(url,method='GET',body,bearer){
@@ -1240,6 +1250,11 @@ $('pcSync').onclick=async()=>{
  }catch(e){if(live())pcResult='동기화 요청을 확인하지 못했어요. 인터넷 연결과 로그인을 확인해 주세요.'}
  finally{if(live()){pcWaiting='';showPC()}}
 };
+$('manage').onclick=()=>$('toolsDialog').showModal();
+$('toolsDialog').addEventListener('click',e=>{
+ const b=e.target.closest('button');
+ if(b&&['openImport','visual','manageReview','tossManage'].includes(b.id))$('toolsDialog').close();
+},true);
 function showVisual(){
  const bridge=window.VisualLink;
  if(!bridge){showPC();return}
@@ -1278,6 +1293,7 @@ $('vEnable').onclick=()=>{
 $('vRefresh').onclick=()=>{window.VisualLink.refresh();$('vReport').textContent='기기에서 확인 중…'};
 $('vDisable').onclick=()=>{window.VisualLink.stop();showVisual()};
 function closeBook(){
+ $('toolsDialog').close();
  $('clubsDialog').close();clearClubs();$('cat').replaceChildren();
  $('balanceDialog').close();editingBalance=null;$('balanceAmount').value='';
  $('ruleList').close();$('ruleDetail').close();activeRule=null;
@@ -1541,7 +1557,7 @@ $('yes').onclick=()=>{$('confirm').close();if(active)change(active,true)};
 $('prev').onclick=()=>{month=move(-1);render()};$('next').onclick=()=>{month=move(1);render()};$('month').onclick=()=>{month=dateK().slice(0,7);render()};
 document.addEventListener('click',e=>{
  const b=e.target.closest('button');if(!b)return;
- if(b.classList.contains('cross')){if(!busy)b.closest('dialog').close();return}
+ if(b.classList.contains('cross')){if(!busy||b.closest('dialog').id==='toolsDialog')b.closest('dialog').close();return}
  if(b.id==='chooseRule'){ruleEditor();return}
  if(b.dataset.costId){ruleDetail(b.dataset.costId);return}
  if(b.id==='openPlan'){showPlan();return}

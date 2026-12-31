@@ -278,7 +278,7 @@ async function run(){
   assert.match(await web.p.innerText('.cardLine'),/3,100원/);
   assert.match(await web.p.innerText('.item'),/예시카드/);
   assert.equal(await web.p.innerText('.hero strong'),'3,100원');assert.equal(web.fx.writes,0);
-  await web.p.click('#visual');await web.p.click('#vSettings .cross');
+  await web.p.click('#manage');await web.p.click('#visual');await web.p.click('#vSettings .cross');
   assert.equal(web.fx.writes,0);
   const body=t=>JSON.stringify({fields:{...saved.fields,asOf:{integerValue:String(t)}}});
   for(const who of [null,'otherOwner'])for(const method of ['GET','PATCH','DELETE']){
@@ -308,7 +308,7 @@ async function run(){
   const seed={schema:1,web:true,month:m,checked:stamp(t),asOf:t,payments:[x,x],totals:{[m]:2400},accounts:[{label:'샘플은행',amount:999}]};
   const phone=await client(true,seed),pc=await client();
   const read=async()=>JSON.parse((await (await api(summary)).json()).fields.payload.stringValue);
-  await pc.p.click('#visual');await pc.p.click('#pcSync');
+  await pc.p.click('#manage');await pc.p.click('#visual');await pc.p.click('#pcSync');
   await pc.p.waitForFunction(()=>document.querySelector('#pcMessage').innerText.includes('보냈어요'));
   const queued=await read();assert.equal(queued.checked,seed.checked);assert.equal(queued.asOf,t);
   assert(queued.request.id);assert.equal(queued.reply,undefined);assert.equal((await list()).length,0);
@@ -467,7 +467,7 @@ async function run(){
   assert.deepEqual(docs.map(d=>d.fields.cat.stringValue).sort(),['기타','제외·기타']);
   await refresh(b);await b.p.click('nav [data-page="0"]');
   assert.equal(await b.p.innerText('.hero strong'),'4,100원');
-  await b.p.click('.reviewBar');await b.p.click('[data-review-mode="out"]');await decide(b.p,'[data-target="0"]');
+  await b.p.click('#manage');await b.p.click('#manageReview');await b.p.click('[data-review-mode="out"]');await decide(b.p,'[data-target="0"]');
   await refresh(a);await a.p.click('nav [data-page="0"]');
   assert.equal(await a.p.innerText('.hero strong'),'8,200원');
   assert((await list()).every(d=>d.fields.cat.stringValue==='기타'))
@@ -492,7 +492,7 @@ async function run(){
   await pairRow(1);await pairRow(2,'시범라운지점',4100,'이체');await pairRow(3,'시범라운지점',4100,'환불');
   await pairRow(4,'다른가게');await pairRow(5,'시범라운지점',4200);
   await pairRow(6,'시범라운지점',4100,'지출','2023-01-02');
-  const {p}=await client();await p.click('nav [data-page="1"]');await p.click('.reviewBar');
+  const {p}=await client();await p.click('nav [data-page="1"]');await p.click('#manage');await p.click('#manageReview');
   assert.equal(await p.locator('.reviewGroup').count(),0);
   await pairRow(7,'(주)시범 라운지점',4100,'지출','2023-01-02');await refresh({p});
   assert.equal(await p.locator('.reviewGroup').count(),1);assert.match(await p.innerText('.reviewGroup'),/2023-01-02/)

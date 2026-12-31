@@ -36,16 +36,16 @@ const {chromium}=require("playwright"),path=require("path"),assert=require("asse
  assert.equal(await page.inputValue('#amount'),'9000');assert.equal(await page.inputValue('#source'),'신한카드');
  assert.equal(await page.inputValue('#date'),'2025-12-03');assert.equal(await page.inputValue('#merchant'),'');
  assert.equal(await share('토스 8,000원 출금'),false);await click('#editor .cross');
- await click('#openImport');await page.fill('#snippet','인증번호 123456 출금 100원');await click('#parse');
+ await click('#manage');await click('#openImport');await page.fill('#snippet','인증번호 123456 출금 100원');await click('#parse');
  assert.equal(await page.inputValue('#snippet'),'');assert(await page.isVisible('#importError'));
  await page.fill('#snippet','토스뱅크 입금 15,000원 잔액 89,000원');await click('#parse');
  assert.equal(await page.inputValue('#amount'),'15000');assert.equal(await page.inputValue('#source'),'토스뱅크');
  assert.equal(await page.inputValue('#kind'),'');await click('#editor .cross');
- await click('#openImport');await page.fill('#snippet','카카오페이 2,500원 결제취소');await click('#parse');
+ await click('#manage');await click('#openImport');await page.fill('#snippet','카카오페이 2,500원 결제취소');await click('#parse');
  assert.equal(await page.inputValue('#kind'),'환불');assert.equal(await page.inputValue('#source'),'카카오페이');
  await page.fill('#merchant','시범거래');await click('#submit');await page.waitForSelector('#editor',{state:'hidden'});
  await click('nav [data-page="1"]');assert.equal(await page.locator('.item').count(),7);
- await click('#openImport');await page.screenshot({path:path.join(process.env.TEMP||'/tmp','bul-paste-'+width+'.png')});
+ await click('#manage');await click('#openImport');await page.screenshot({path:path.join(process.env.TEMP||'/tmp','bul-paste-'+width+'.png')});
  await click('#importDialog .cross');
  await click('nav [data-page="0"]');
  const before=await page.innerText('.hero strong');
@@ -61,7 +61,7 @@ const {chromium}=require("playwright"),path=require("path"),assert=require("asse
  await page.reload();await click('#connect');await click('summary');await page.fill('#devicePass','local-test-sample');await click('#device');await page.locator('#settings').waitFor({state:'hidden'});
  const val=v=>Number(v.replace(/[^0-9-]/g,''));
  assert.equal(val(await page.innerText('.hero strong')),val(before)+7123);
- await click('.reviewBar');await click('[data-review-mode="out"]');
+ await click('#manage');await click('#manageReview');await click('[data-review-mode="out"]');
  assert.equal(await page.locator('.reviewLine').count(),1);await click('[data-target="0"]');await click('#reviewYes');
  await page.waitForSelector('#reviewConfirm',{state:'hidden'});await click('nav [data-page="0"]');
  assert.equal(val(await page.innerText('.hero strong')),val(before)+14246);
